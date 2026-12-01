@@ -377,8 +377,12 @@ class MedicationService {
 
     final selectedId = selectedSchedule['id'].toString();
 
-    if (statuses.containsKey(selectedId)) {
-      throw Exception('Jadwal ini sudah memiliki catatan aktivitas hari ini.');
+    final selectedStatus = statuses[selectedId];
+
+    if (selectedStatus == 'taken' || selectedStatus == 'skipped') {
+      throw Exception(
+        'Jadwal yang sudah diminum atau dilewati tidak dapat diatur ulang.',
+      );
     }
 
     // Waktu efektif jadwal terpilih, yaitu override jika tersedia.
@@ -412,8 +416,9 @@ class MedicationService {
         continue;
       }
 
-      // Jadwal yang sudah memiliki keputusan akhir tidak digeser.
-      if (statuses.containsKey(id)) {
+      // Jadwal lain yang sudah memiliki aktivitas tidak ikut digeser.
+      // Jadwal terpilih tetap boleh diubah jika statusnya missed.
+      if (id != selectedId && statuses.containsKey(id)) {
         continue;
       }
 
@@ -498,6 +503,77 @@ class MedicationService {
   }
 
   // =====================================================
+  // MENCATAT OTOMATIS JADWAL OBAT YANG TERLEWAT
+  // =====================================================
+
+  Future<void> syncMissedMedicationActivities() async {
+    final now = DateTime.now();
+
+    // Ambil semua jadwal obat hari ini beserta status aktivitasnya.
+    final schedules = await getTodaySchedules();
+
+    for (final schedule in schedules) {
+      final scheduleId = schedule['id']?.toString();
+
+      if (scheduleId == null || scheduleId.isEmpty) continue;
+
+      // Jadwal yang sudah memiliki status tidak diproses lagi.
+      if (schedule['activity_status'] != null) continue;
+
+      final rawTime = schedule['schedule_time']?.toString() ?? '';
+      final parts = rawTime.split(':');
+
+      if (parts.length < 2) continue;
+
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+
+      if (hour == null || minute == null) continue;
+
+      if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        continue;
+      }
+
+      final scheduledTime = DateTime(
+        now.year,
+        now.month,
+        now.day,
+        hour,
+        minute,
+      );
+
+      // Status missed diberikan setelah terlambat minimal 1 jam.
+      final missedThreshold = scheduledTime.add(const Duration(hours: 1));
+
+      if (now.isBefore(missedThreshold)) continue;
+
+      // Periksa kembali agar tidak membuat catatan ganda.
+      final startOfDay = DateTime(now.year, now.month, now.day);
+      final startOfTomorrow = startOfDay.add(const Duration(days: 1));
+
+      final existing = await _supabase
+          .from('activity_histories')
+          .select('id')
+          .eq('medication_schedule_id', scheduleId)
+          .gte('activity_time', '${_formatDate(startOfDay)} 00:00:00')
+          .lt('activity_time', '${_formatDate(startOfTomorrow)} 00:00:00')
+          .limit(1);
+
+      if (existing.isNotEmpty) continue;
+
+      // Simpan status missed ke database.
+      await _supabase.from('activity_histories').insert({
+        'medication_schedule_id': scheduleId,
+        'meal_schedule_id': null,
+        'status': 'missed',
+        'activity_time': _formatDateTime(missedThreshold),
+      });
+
+      debugPrint('Jadwal obat $scheduleId tercatat sebagai missed.');
+    }
+  }
+
+  // =====================================================
   // 9. MENCATAT OBAT SUDAH DIMINUM
   // =====================================================
 
@@ -531,10 +607,9 @@ class MedicationService {
     final now = DateTime.now();
 
     final startOfDay = DateTime(now.year, now.month, now.day);
-
     final startOfTomorrow = startOfDay.add(const Duration(days: 1));
 
-    // Cegah pencatatan ganda.
+    // Periksa apakah jadwal sudah memiliki catatan hari ini.
     final existing = await _supabase
         .from('activity_histories')
         .select('id, status')
@@ -544,7 +619,23 @@ class MedicationService {
         .limit(1);
 
     if (existing.isNotEmpty) {
-      final existingStatus = existing.first['status'];
+      final existingId = existing.first['id'].toString();
+      final existingStatus = existing.first['status']?.toString();
+
+      // Pengguna mengonfirmasi bahwa obat yang sebelumnya
+      // terlewat ternyata benar-benar sudah diminum.
+      if (existingStatus == 'missed' && status == 'taken') {
+        await _supabase
+            .from('activity_histories')
+            .update({
+              'status': 'taken',
+              'activity_time': _formatDateTime(now),
+              'updated_at': _formatDateTime(now),
+            })
+            .eq('id', existingId);
+
+        return;
+      }
 
       if (existingStatus == 'taken') {
         throw Exception('Jadwal ini sudah dicatat sebagai diminum hari ini.');
@@ -554,15 +645,65 @@ class MedicationService {
         throw Exception('Jadwal ini sudah dilewati hari ini.');
       }
 
+      if (existingStatus == 'missed') {
+        throw Exception(
+          'Jadwal ini sudah terlewat. '
+          'Konfirmasi hanya dapat dilakukan melalui tindakan Diminum.',
+        );
+      }
+
       throw Exception('Jadwal ini sudah memiliki catatan aktivitas hari ini.');
     }
 
-    // Simpan aktivitas ke Supabase.
+    // Simpan aktivitas baru ke Supabase.
     await _supabase.from('activity_histories').insert({
       'medication_schedule_id': scheduleId,
       'meal_schedule_id': null,
       'status': status,
       'activity_time': _formatDateTime(now),
     });
+  }
+
+  /// Mengambil jadwal obat aktif beserta informasi untuk notifikasi.
+  Future<List<Map<String, dynamic>>> getSchedulesForNotifications() async {
+    final user = _supabase.auth.currentUser;
+
+    if (user == null) {
+      throw Exception('Pengguna belum login.');
+    }
+
+    final medications = await _supabase
+        .from('medications')
+        .select('id, name, dose, days, created_at')
+        .eq('user_id', user.id);
+
+    final result = <Map<String, dynamic>>[];
+
+    for (final medication in medications) {
+      if (!_isMedicationActive(medication, DateTime.now())) {
+        continue;
+      }
+
+      final schedules = await _supabase
+          .from('medication_schedules')
+          .select(
+            'id, medication_id, schedule_time, '
+            'meal_instruction, is_active',
+          )
+          .eq('medication_id', medication['id'])
+          .eq('is_active', true);
+
+      for (final schedule in schedules) {
+        result.add({
+          ...Map<String, dynamic>.from(schedule),
+          'medication_name': medication['name'],
+          'medication_dose': medication['dose'],
+          'medication_days': medication['days'],
+          'medication_created_at': medication['created_at'],
+        });
+      }
+    }
+
+    return result;
   }
 }

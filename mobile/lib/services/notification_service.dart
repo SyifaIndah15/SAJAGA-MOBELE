@@ -1,0 +1,418 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
+
+import 'medication_service.dart';
+
+class NotificationService {
+  NotificationService._();
+
+  static final NotificationService instance = NotificationService._();
+
+  final FlutterLocalNotificationsPlugin _notifications =
+      FlutterLocalNotificationsPlugin();
+
+  final MedicationService _medicationService = MedicationService();
+
+  static const String channelId = 'medication_reminders';
+  static const String channelName = 'Pengingat Obat';
+  static const String channelDescription =
+      'Notifikasi pengingat jadwal minum obat';
+
+  static const String _payloadPrefix = 'medication_reminder|';
+  static const int _testNotificationId = 999999;
+  static const int _maxScheduledNotifications = 450;
+
+  bool _isInitialized = false;
+  bool _isTimezoneInitialized = false;
+
+  // =====================================================
+  // INISIALISASI NOTIFIKASI
+  // =====================================================
+
+  Future<void> initialize() async {
+    if (_isInitialized) return;
+
+    const AndroidInitializationSettings androidSettings =
+        AndroidInitializationSettings('@mipmap/ic_launcher');
+
+    const InitializationSettings settings = InitializationSettings(
+      android: androidSettings,
+    );
+
+    final initialized = await _notifications.initialize(settings: settings);
+
+    if (initialized == false) {
+      throw Exception('Gagal menginisialisasi layanan notifikasi.');
+    }
+
+    const AndroidNotificationChannel channel = AndroidNotificationChannel(
+      channelId,
+      channelName,
+      description: channelDescription,
+      importance: Importance.max,
+      playSound: true,
+      enableVibration: true,
+    );
+
+    final androidImplementation = _notifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+
+    await androidImplementation?.createNotificationChannel(channel);
+
+    _isInitialized = true;
+
+    await _initializeTimezone();
+
+    debugPrint('NotificationService berhasil diinisialisasi.');
+  }
+
+  // =====================================================
+  // INISIALISASI TIMEZONE
+  // =====================================================
+
+  Future<void> _initializeTimezone() async {
+    if (_isTimezoneInitialized) return;
+
+    tz_data.initializeTimeZones();
+
+    final timezoneInfo = await FlutterTimezone.getLocalTimezone();
+
+    final location = tz.getLocation(timezoneInfo.identifier);
+
+    tz.setLocalLocation(location);
+
+    _isTimezoneInitialized = true;
+
+    debugPrint('Timezone perangkat: ${timezoneInfo.identifier}');
+  }
+
+  // =====================================================
+  // IZIN NOTIFIKASI
+  // =====================================================
+
+  Future<bool?> requestNotificationPermission() async {
+    await initialize();
+
+    final androidImplementation = _notifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+
+    return androidImplementation?.requestNotificationsPermission();
+  }
+
+  Future<bool?> requestExactAlarmPermission() async {
+    await initialize();
+
+    final androidImplementation = _notifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+
+    return androidImplementation?.requestExactAlarmsPermission();
+  }
+
+  // =====================================================
+  // SINKRONISASI NOTIFIKASI OBAT
+  // =====================================================
+
+  Future<void> syncMedicationReminders() async {
+    await initialize();
+
+    // Pastikan aplikasi memiliki izin menampilkan notifikasi.
+    final notificationPermission = await requestNotificationPermission();
+
+    if (notificationPermission == false) {
+      debugPrint('Izin notifikasi ditolak. Sinkronisasi tidak dilanjutkan.');
+      return;
+    }
+
+    // Jika izin exact alarm tidak tersedia, gunakan alarm inexact.
+    final exactAlarmPermission = await requestExactAlarmPermission();
+
+    final AndroidScheduleMode scheduleMode = exactAlarmPermission == true
+        ? AndroidScheduleMode.exactAllowWhileIdle
+        : AndroidScheduleMode.inexactAllowWhileIdle;
+
+    // Ambil seluruh jadwal obat yang masih aktif.
+    final schedules = await _medicationService.getSchedulesForNotifications();
+
+    // Ambil status dan waktu efektif jadwal untuk hari ini.
+    final todaySchedules = await _medicationService.getTodaySchedules();
+
+    final todayScheduleMap = <String, Map<String, dynamic>>{};
+
+    for (final schedule in todaySchedules) {
+      final id = schedule['id']?.toString();
+
+      if (id != null && id.isNotEmpty) {
+        todayScheduleMap[id] = schedule;
+      }
+    }
+
+    final now = DateTime.now();
+
+    final today = DateTime(now.year, now.month, now.day);
+
+    final List<_MedicationNotification> notificationPlans = [];
+
+    for (final schedule in schedules) {
+      final scheduleId = schedule['id']?.toString();
+
+      if (scheduleId == null || scheduleId.isEmpty) {
+        continue;
+      }
+
+      final medicationName = schedule['medication_name']?.toString() ?? 'Obat';
+
+      final dose = schedule['medication_dose']?.toString() ?? '';
+
+      final mealInstruction = schedule['meal_instruction']?.toString() ?? '';
+
+      final rawCreatedAt = schedule['medication_created_at']?.toString();
+
+      final days = (schedule['medication_days'] as num?)?.toInt() ?? 0;
+
+      if (rawCreatedAt == null || days <= 0) {
+        continue;
+      }
+
+      final createdAt = DateTime.parse(rawCreatedAt);
+
+      final startDate = DateTime(
+        createdAt.year,
+        createdAt.month,
+        createdAt.day,
+      );
+
+      final endDate = startDate.add(Duration(days: days));
+
+      // Jadwal hari ini dapat memiliki perubahan waktu (override).
+      final todaySchedule = todayScheduleMap[scheduleId];
+
+      // Jangan kirim notifikasi hari ini jika sudah diminum
+      // atau dilewati.
+      final alreadyCompletedToday =
+          todaySchedule?['is_taken'] == true ||
+          todaySchedule?['is_skipped'] == true;
+
+      // Jadwalkan setiap tanggal selama masa aktif obat.
+      DateTime notificationDate = today.isBefore(startDate) ? startDate : today;
+
+      while (notificationDate.isBefore(endDate)) {
+        if (notificationDate == today && alreadyCompletedToday) {
+          notificationDate = notificationDate.add(const Duration(days: 1));
+          continue;
+        }
+
+        // Untuk hari ini gunakan waktu efektif dari override.
+        // Untuk hari berikutnya gunakan waktu jadwal asli.
+        final rawTime = notificationDate == today
+            ? (todaySchedule?['schedule_time']?.toString() ??
+                  schedule['schedule_time']?.toString() ??
+                  '')
+            : (schedule['schedule_time']?.toString() ?? '');
+
+        final timeParts = rawTime.split(':');
+
+        if (timeParts.length < 2) {
+          notificationDate = notificationDate.add(const Duration(days: 1));
+          continue;
+        }
+
+        final hour = int.tryParse(timeParts[0]);
+        final minute = int.tryParse(timeParts[1]);
+
+        if (hour == null ||
+            minute == null ||
+            hour < 0 ||
+            hour > 23 ||
+            minute < 0 ||
+            minute > 59) {
+          notificationDate = notificationDate.add(const Duration(days: 1));
+          continue;
+        }
+
+        final scheduledDate = tz.TZDateTime(
+          tz.local,
+          notificationDate.year,
+          notificationDate.month,
+          notificationDate.day,
+          hour,
+          minute,
+        );
+
+        // Jangan jadwalkan waktu yang sudah lewat.
+        if (scheduledDate.isAfter(tz.TZDateTime.now(tz.local))) {
+          final dateKey =
+              '${notificationDate.year}-'
+              '${notificationDate.month.toString().padLeft(2, '0')}-'
+              '${notificationDate.day.toString().padLeft(2, '0')}';
+
+          final payload = '$_payloadPrefix$scheduleId|$dateKey';
+
+          final notificationId = _generateNotificationId(payload);
+
+          final bodyParts = <String>[
+            if (dose.isNotEmpty) dose,
+            if (mealInstruction.isNotEmpty) mealInstruction,
+          ];
+
+          notificationPlans.add(
+            _MedicationNotification(
+              id: notificationId,
+              title: 'Waktunya Minum Obat!',
+              body: bodyParts.isEmpty
+                  ? 'Jangan lupa minum $medicationName sesuai jadwal.'
+                  : '$medicationName • ${bodyParts.join(' • ')}',
+              scheduledDate: scheduledDate,
+              payload: payload,
+            ),
+          );
+        }
+
+        notificationDate = notificationDate.add(const Duration(days: 1));
+      }
+    }
+
+    // Batas aman agar jumlah alarm Android tidak berlebihan.
+    if (notificationPlans.length > _maxScheduledNotifications) {
+      throw Exception(
+        'Jumlah jadwal notifikasi melebihi batas aman '
+        '($_maxScheduledNotifications).',
+      );
+    }
+
+    // Batalkan notifikasi obat lama saja.
+    // Notifikasi lain milik aplikasi tidak ikut dibatalkan.
+    final pendingNotifications = await _notifications
+        .pendingNotificationRequests();
+
+    for (final notification in pendingNotifications) {
+      if (notification.payload?.startsWith(_payloadPrefix) == true) {
+        await _notifications.cancel(id: notification.id);
+      }
+    }
+
+    // Buat ulang seluruh jadwal notifikasi obat.
+    for (final plan in notificationPlans) {
+      await _notifications.zonedSchedule(
+        id: plan.id,
+        title: plan.title,
+        body: plan.body,
+        scheduledDate: plan.scheduledDate,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            channelId,
+            channelName,
+            channelDescription: channelDescription,
+            importance: Importance.max,
+            priority: Priority.high,
+            playSound: true,
+            enableVibration: true,
+            icon: '@mipmap/ic_launcher',
+          ),
+        ),
+        androidScheduleMode: scheduleMode,
+        payload: plan.payload,
+      );
+    }
+
+    debugPrint(
+      'Sinkronisasi notifikasi obat selesai: '
+      '${notificationPlans.length} jadwal dibuat.',
+    );
+  }
+
+  // =====================================================
+  // MEMBUAT ID NOTIFIKASI UNIK DAN KONSISTEN
+  // =====================================================
+
+  int _generateNotificationId(String value) {
+    // Hash FNV-1a agar ID tetap konsisten setiap aplikasi dibuka.
+    int hash = 0x811C9DC5;
+
+    for (final codeUnit in value.codeUnits) {
+      hash ^= codeUnit;
+      hash = (hash * 0x01000193) & 0x7FFFFFFF;
+    }
+
+    // Hindari ID 0 dan ID khusus tes.
+    if (hash == 0 || hash == _testNotificationId) {
+      hash = 1;
+    }
+
+    return hash;
+  }
+
+  // =====================================================
+  // TES NOTIFIKASI TERJADWAL
+  // =====================================================
+
+  Future<void> testScheduledNotification() async {
+    await initialize();
+
+    final notificationPermission = await requestNotificationPermission();
+
+    if (notificationPermission == false) {
+      throw Exception('Izin notifikasi belum diberikan.');
+    }
+
+    final exactAlarmPermission = await requestExactAlarmPermission();
+
+    final AndroidScheduleMode scheduleMode = exactAlarmPermission == true
+        ? AndroidScheduleMode.exactAllowWhileIdle
+        : AndroidScheduleMode.inexactAllowWhileIdle;
+
+    final scheduledDate = tz.TZDateTime.now(tz.local)
+        .add(const Duration(seconds: 10));
+
+    await _notifications.zonedSchedule(
+      id: _testNotificationId,
+      title: 'Tes Alarm SAJAGA',
+      body: 'Notifikasi terjadwal berhasil dijalankan!',
+      scheduledDate: scheduledDate,
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(
+          channelId,
+          channelName,
+          channelDescription: channelDescription,
+          importance: Importance.max,
+          priority: Priority.high,
+          playSound: true,
+          enableVibration: true,
+          icon: '@mipmap/ic_launcher',
+        ),
+      ),
+      androidScheduleMode: scheduleMode,
+      payload: 'sajaga_test_notification',
+    );
+
+    debugPrint('Tes alarm dijadwalkan pada: $scheduledDate');
+  }
+}
+
+// =======================================================
+// MODEL INTERNAL NOTIFIKASI
+// =======================================================
+
+class _MedicationNotification {
+  const _MedicationNotification({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.scheduledDate,
+    required this.payload,
+  });
+
+  final int id;
+  final String title;
+  final String body;
+  final tz.TZDateTime scheduledDate;
+  final String payload;
+}

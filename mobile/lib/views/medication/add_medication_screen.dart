@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../config/app_constant.dart';
+import '../../services/notification_service.dart';
 import '../widgets/medication_form_field.dart';
 
 class AddMedicationScreen extends StatefulWidget {
@@ -650,7 +651,7 @@ class _AddMedicationScreenState extends State<AddMedicationScreen> {
     setState(() => _isSaving = true);
 
     try {
-      await supabase.rpc(
+      final medicationId = await supabase.rpc(
         'create_medication_with_schedules',
         params: {
           'p_name': _nameController.text.trim(),
@@ -659,6 +660,8 @@ class _AddMedicationScreenState extends State<AddMedicationScreen> {
           'p_schedules': scheduleRows,
         },
       );
+
+      await NotificationService.instance.syncMedicationReminders();
 
       if (!mounted) return;
 

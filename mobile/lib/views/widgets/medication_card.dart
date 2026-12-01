@@ -1,13 +1,6 @@
-
 import 'package:flutter/material.dart';
 
-enum MedicationStatus {
-  upcoming,
-  ready,
-  taken,
-  late,
-  missed,
-}
+enum MedicationStatus { upcoming, ready, taken, skipped, late, missed }
 
 class MedicationCard extends StatelessWidget {
   final String time;
@@ -102,7 +95,8 @@ class MedicationCard extends StatelessWidget {
                           color: _blue,
                           onTap: onTapCheck,
                         ),
-                      ] else if (status == MedicationStatus.taken) ...[
+                      ] else if (status == MedicationStatus.taken ||
+                          status == MedicationStatus.skipped) ...[
                         const SizedBox(width: 8),
                         _buildCheckCircle(),
                       ],
@@ -151,11 +145,7 @@ class MedicationCard extends StatelessWidget {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             _timeText(),
-                            _statusChip(
-                              'Terlewatkan',
-                              _orangePale,
-                              _orange,
-                            ),
+                            _statusChip('Terlewatkan', _orangePale, _orange),
                           ],
                         ),
                         const SizedBox(height: 4),
@@ -177,23 +167,14 @@ class MedicationCard extends StatelessWidget {
             ),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 9,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               decoration: const BoxDecoration(
                 color: Color(0xFFFFFBF1),
-                border: Border(
-                  top: BorderSide(color: Color(0xFFFFE8B8)),
-                ),
+                border: Border(top: BorderSide(color: Color(0xFFFFE8B8))),
               ),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.access_time,
-                    color: _orange,
-                    size: 14,
-                  ),
+                  const Icon(Icons.access_time, color: _orange, size: 14),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
@@ -272,59 +253,22 @@ class MedicationCard extends StatelessWidget {
                 ],
               ),
             ),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: const BoxDecoration(
-                color: _redPale,
-                border: Border(
-                  top: BorderSide(color: Color(0xFFFFE0E0)),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.end,
                 children: [
-                  const Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        color: _red,
-                        size: 14,
-                      ),
-                      SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Jadwal terlewat lebih dari 1 jam. '
-                          'Silakan sesuaikan jadwal atau lewati '
-                          'jika dosis tidak dapat dijadwalkan kembali.',
-                          style: TextStyle(
-                            fontFamily: 'PlusJakartaSans',
-                            fontSize: 9,
-                            height: 1.45,
-                            color: _red,
-                          ),
-                        ),
-                      ),
-                    ],
+                  _buildOutlineAction(
+                    label: 'Lewati Jadwal',
+                    icon: Icons.skip_next_rounded,
+                    onTap: onTapSkip,
                   ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.end,
-                    children: [
-                      _buildOutlineAction(
-                        label: 'Lewati Jadwal',
-                        icon: Icons.skip_next_rounded,
-                        onTap: onTapSkip,
-                      ),
-                      _buildOutlineAction(
-                        label: 'Atur Ulang',
-                        icon: Icons.refresh_rounded,
-                        onTap: onTapAturUlang,
-                      ),
-                    ],
+                  _buildOutlineAction(
+                    label: 'Atur Ulang',
+                    icon: Icons.refresh_rounded,
+                    onTap: onTapAturUlang,
                   ),
                 ],
               ),
@@ -347,24 +291,13 @@ class MedicationCard extends StatelessWidget {
           children: [
             _timeText(),
             if (status == MedicationStatus.ready)
-              _statusChip(
-                'Waktunya Minum',
-                const Color(0xFFBDE8FC),
-                _blue,
-              ),
+              _statusChip('Waktunya Minum', const Color(0xFFBDE8FC), _blue),
             if (status == MedicationStatus.taken)
-              _statusChip(
-                'Diminum',
-                _bluePale,
-                _blue,
-                icon: Icons.check,
-              ),
+              _statusChip('Diminum', _bluePale, _blue, icon: Icons.check),
+            if (status == MedicationStatus.skipped)
+              _statusChip('Dilewati', _bluePale, _blue, icon: Icons.check),
             if (status == MedicationStatus.upcoming)
-              _statusChip(
-                'Akan Datang',
-                _bluePale,
-                _orange,
-              ),
+              _statusChip('Akan Datang', _bluePale, _orange),
           ],
         ),
         const SizedBox(height: 4),
@@ -442,10 +375,7 @@ class MedicationCard extends StatelessWidget {
     return Container(
       width: 44,
       height: 44,
-      decoration: const BoxDecoration(
-        color: _bluePale,
-        shape: BoxShape.circle,
-      ),
+      decoration: const BoxDecoration(color: _bluePale, shape: BoxShape.circle),
       alignment: Alignment.center,
       child: Icon(icon, color: iconColor, size: 24),
     );
@@ -459,10 +389,7 @@ class MedicationCard extends StatelessWidget {
     return Container(
       width: 40,
       height: 40,
-      decoration: BoxDecoration(
-        color: background,
-        shape: BoxShape.circle,
-      ),
+      decoration: BoxDecoration(color: background, shape: BoxShape.circle),
       alignment: Alignment.center,
       child: Icon(icon, color: color, size: 21),
     );
@@ -475,10 +402,7 @@ class MedicationCard extends StatelessWidget {
     IconData? icon,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 7,
-        vertical: 3,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
         color: background,
         borderRadius: BorderRadius.circular(18),
@@ -517,10 +441,7 @@ class MedicationCard extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(22),
         child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: 10,
-            vertical: 8,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -554,10 +475,7 @@ class MedicationCard extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(18),
         child: Container(
-          padding: const EdgeInsets.symmetric(
-            horizontal: 8,
-            vertical: 6,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: BoxDecoration(
             border: Border.all(color: _redBorder),
             borderRadius: BorderRadius.circular(18),
@@ -587,16 +505,9 @@ class MedicationCard extends StatelessWidget {
     return Container(
       width: 32,
       height: 32,
-      decoration: const BoxDecoration(
-        color: _blue,
-        shape: BoxShape.circle,
-      ),
+      decoration: const BoxDecoration(color: _blue, shape: BoxShape.circle),
       alignment: Alignment.center,
-      child: const Icon(
-        Icons.check,
-        size: 19,
-        color: Colors.white,
-      ),
+      child: const Icon(Icons.check, size: 19, color: Colors.white),
     );
   }
 }

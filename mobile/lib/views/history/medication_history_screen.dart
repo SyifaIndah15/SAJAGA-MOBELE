@@ -11,8 +11,7 @@ class MedicationHistoryScreen extends StatefulWidget {
       _MedicationHistoryScreenState();
 }
 
-class _MedicationHistoryScreenState
-    extends State<MedicationHistoryScreen> {
+class _MedicationHistoryScreenState extends State<MedicationHistoryScreen> {
   final SupabaseClient _supabase = Supabase.instance.client;
 
   bool _isLoading = true;
@@ -99,9 +98,7 @@ class _MedicationHistoryScreenState
             color: AppColors.navy,
           ),
         ),
-        iconTheme: const IconThemeData(
-          color: AppColors.navy,
-        ),
+        iconTheme: const IconThemeData(color: AppColors.navy),
       ),
       body: RefreshIndicator(
         onRefresh: _loadMedicationHistory,
@@ -113,9 +110,7 @@ class _MedicationHistoryScreenState
   Widget _buildBody() {
     if (_isLoading) {
       return const Center(
-        child: CircularProgressIndicator(
-          color: AppColors.primary,
-        ),
+        child: CircularProgressIndicator(color: AppColors.primary),
       );
     }
 
@@ -125,20 +120,13 @@ class _MedicationHistoryScreenState
         padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
         children: [
           const SizedBox(height: 100),
-          const Icon(
-            Icons.error_outline,
-            color: AppColors.grey,
-            size: 42,
-          ),
+          const Icon(Icons.error_outline, color: AppColors.grey, size: 42),
           const SizedBox(height: 12),
           Center(
             child: Text(
               _errorMessage!,
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 12,
-                color: AppColors.grey,
-              ),
+              style: const TextStyle(fontSize: 12, color: AppColors.grey),
             ),
           ),
           const SizedBox(height: 12),
@@ -169,10 +157,7 @@ class _MedicationHistoryScreenState
           const Center(
             child: Text(
               'Belum ada riwayat obat.',
-              style: TextStyle(
-                fontSize: 12,
-                color: AppColors.grey,
-              ),
+              style: TextStyle(fontSize: 12, color: AppColors.grey),
             ),
           ),
         ],
@@ -189,10 +174,7 @@ class _MedicationHistoryScreenState
         const SizedBox(height: 24),
 
         ...groupedHistory.entries.map(
-          (entry) => _buildHistoryGroup(
-            entry.key,
-            entry.value,
-          ),
+          (entry) => _buildHistoryGroup(entry.key, entry.value),
         ),
       ],
     );
@@ -209,9 +191,7 @@ class _MedicationHistoryScreenState
       return _normalizeStatus(item['status']) == 'taken';
     }).length;
 
-    final percentage = total == 0
-        ? 0
-        : ((takenCount / total) * 100).round();
+    final percentage = total == 0 ? 0 : ((takenCount / total) * 100).round();
 
     final isPerfect = total > 0 && takenCount == total;
 
@@ -224,21 +204,13 @@ class _MedicationHistoryScreenState
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppColors.lightBlue.withOpacity(0.5),
-        ),
+        border: Border.all(color: AppColors.lightBlue.withOpacity(0.5)),
       ),
       child: Row(
         children: [
           _buildSummaryIcon(),
           const SizedBox(width: 12),
-          Expanded(
-            child: _buildSummaryText(
-              percentage,
-              takenCount,
-              total,
-            ),
-          ),
+          Expanded(child: _buildSummaryText(percentage, takenCount, total)),
           const SizedBox(width: 8),
           _buildSummaryBadge(isPerfect),
         ],
@@ -262,11 +234,7 @@ class _MedicationHistoryScreenState
     );
   }
 
-  Widget _buildSummaryText(
-    int percentage,
-    int takenCount,
-    int total,
-  ) {
+  Widget _buildSummaryText(int percentage, int takenCount, int total) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -307,10 +275,7 @@ class _MedicationHistoryScreenState
 
   Widget _buildSummaryBadge(bool isPerfect) {
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 10,
-        vertical: 5,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: AppColors.lightBlue,
         borderRadius: BorderRadius.circular(12),
@@ -347,10 +312,7 @@ class _MedicationHistoryScreenState
     return grouped;
   }
 
-  Widget _buildHistoryGroup(
-    String dateKey,
-    List<Map<String, dynamic>> items,
-  ) {
+  Widget _buildHistoryGroup(String dateKey, List<Map<String, dynamic>> items) {
     final date = DateTime.parse(dateKey);
     final now = DateTime.now();
 
@@ -358,13 +320,7 @@ class _MedicationHistoryScreenState
       now.year,
       now.month,
       now.day,
-    ).difference(
-      DateTime(
-        date.year,
-        date.month,
-        date.day,
-      ),
-    ).inDays;
+    ).difference(DateTime(date.year, date.month, date.day)).inDays;
 
     String title;
 
@@ -376,23 +332,15 @@ class _MedicationHistoryScreenState
       title = _formatDate(date);
     }
 
-    final dotColor = difference == 0
-        ? AppColors.primary
-        : AppColors.grey;
+    final dotColor = difference == 0 ? AppColors.primary : AppColors.grey;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildDateHeader(
-          title,
-          _formatDate(date),
-          dotColor,
-        ),
+        _buildDateHeader(title, _formatDate(date), dotColor),
         const SizedBox(height: 12),
 
-        ...items.map(
-          (item) => _buildMedicationCardFromData(item),
-        ),
+        ...items.map((item) => _buildMedicationCardFromData(item)),
 
         const SizedBox(height: 14),
       ],
@@ -403,17 +351,10 @@ class _MedicationHistoryScreenState
   // DATE HEADER
   // ═══════════════════════════════════════════════════════════════
 
-  Widget _buildDateHeader(
-    String title,
-    String date,
-    Color dotColor,
-  ) {
+  Widget _buildDateHeader(String title, String date, Color dotColor) {
     return Row(
       children: [
-        CircleAvatar(
-          radius: 4,
-          backgroundColor: dotColor,
-        ),
+        CircleAvatar(radius: 4, backgroundColor: dotColor),
         const SizedBox(width: 8),
         Text(
           title,
@@ -424,13 +365,7 @@ class _MedicationHistoryScreenState
           ),
         ),
         const Spacer(),
-        Text(
-          date,
-          style: const TextStyle(
-            fontSize: 11,
-            color: AppColors.grey,
-          ),
-        ),
+        Text(date, style: const TextStyle(fontSize: 11, color: AppColors.grey)),
       ],
     );
   }
@@ -439,42 +374,28 @@ class _MedicationHistoryScreenState
   // MEDICATION CARD
   // ═══════════════════════════════════════════════════════════════
 
-  Widget _buildMedicationCardFromData(
-    Map<String, dynamic> item,
-  ) {
-    final schedule =
-        item['medication_schedules'] as Map<String, dynamic>?;
+  Widget _buildMedicationCardFromData(Map<String, dynamic> item) {
+    final schedule = item['medication_schedules'] as Map<String, dynamic>?;
 
-    final medication =
-        schedule?['medications'] as Map<String, dynamic>?;
+    final medication = schedule?['medications'] as Map<String, dynamic>?;
 
-    final name =
-        medication?['name']?.toString() ?? 'Obat';
+    final name = medication?['name']?.toString() ?? 'Obat';
 
-    final dosage =
-        medication?['dose']?.toString() ?? '';
+    final dosage = medication?['dose']?.toString() ?? '';
 
-    final activityTime =
-        _parseDateTime(item['activity_time']);
+    final activityTime = _parseDateTime(item['activity_time']);
 
-    final time = activityTime == null
-        ? '-'
-        : _formatTime(activityTime);
+    final time = activityTime == null ? '-' : _formatTime(activityTime);
 
-    final instruction =
-        schedule?['meal_instruction']?.toString() ?? '';
+    final instruction = schedule?['meal_instruction']?.toString() ?? '';
 
-    final status =
-        _normalizeStatus(item['status']);
+    final status = _normalizeStatus(item['status']);
 
     return _buildMedicationCard(
       name: name,
       dosage: dosage,
       time: '$time WIB',
-      instruction: _getInstructionText(
-        status,
-        instruction,
-      ),
+      instruction: _getInstructionText(status, instruction),
       icon: Icons.medication_outlined,
       status: status,
     );
@@ -494,9 +415,7 @@ class _MedicationHistoryScreenState
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppColors.lightBlue.withOpacity(0.5),
-        ),
+        border: Border.all(color: AppColors.lightBlue.withOpacity(0.5)),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.02),
@@ -510,12 +429,7 @@ class _MedicationHistoryScreenState
           _buildIconContainer(icon),
           const SizedBox(width: 12),
           Expanded(
-            child: _buildMedicationInfo(
-              name,
-              dosage,
-              time,
-              instruction,
-            ),
+            child: _buildMedicationInfo(name, dosage, time, instruction),
           ),
           const SizedBox(width: 8),
           _buildStatusBadge(status),
@@ -532,11 +446,7 @@ class _MedicationHistoryScreenState
         color: AppColors.lightBlue,
         shape: BoxShape.circle,
       ),
-      child: Icon(
-        icon,
-        color: AppColors.primary,
-        size: 20,
-      ),
+      child: Icon(icon, color: AppColors.primary, size: 20),
     );
   }
 
@@ -570,17 +480,11 @@ class _MedicationHistoryScreenState
         const SizedBox(height: 4),
         Row(
           children: [
-            const Icon(
-              Icons.access_time,
-              size: 11,
-              color: AppColors.primary,
-            ),
+            const Icon(Icons.access_time, size: 11, color: AppColors.primary),
             const SizedBox(width: 4),
             Flexible(
               child: Text(
-                instruction.isEmpty
-                    ? time
-                    : '$time • $instruction',
+                instruction.isEmpty ? time : '$time • $instruction',
                 style: const TextStyle(
                   fontSize: 10,
                   color: AppColors.primary,
@@ -596,10 +500,7 @@ class _MedicationHistoryScreenState
 
   Widget _buildDosageBadge(String dosage) {
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 6,
-        vertical: 2,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: AppColors.lightBlue,
         borderRadius: BorderRadius.circular(8),
@@ -617,31 +518,37 @@ class _MedicationHistoryScreenState
 
   Widget _buildStatusBadge(String status) {
     final isSkipped = status == 'skipped';
+    final isMissed = status == 'missed';
+
+    final label = isTakenStatus(status)
+        ? 'Diminum'
+        : isSkipped
+        ? 'Dilewati'
+        : isMissed
+        ? 'Terlewat'
+        : 'Belum diketahui';
+
+    final color = isSkipped || isMissed
+        ? const Color(0xFFE53935)
+        : AppColors.primary;
+
+    final backgroundColor = isSkipped || isMissed
+        ? const Color(0xFFFFE5E5)
+        : AppColors.lightBlue;
 
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 10,
-        vertical: 5,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: isSkipped
-            ? const Color(0xFFFFE5E5)
-            : AppColors.lightBlue,
+        color: backgroundColor,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isSkipped
-              ? const Color(0xFFFFCACA)
-              : AppColors.lightBlue.withOpacity(0.5),
-        ),
+        border: Border.all(color: color.withOpacity(0.2)),
       ),
       child: Text(
-        isSkipped ? 'Dilewati' : 'Diminum',
+        label,
         style: TextStyle(
           fontSize: 10,
           fontWeight: FontWeight.w600,
-          color: isSkipped
-              ? const Color(0xFFE53935)
-              : AppColors.primary,
+          color: color,
         ),
       ),
     );
@@ -666,24 +573,37 @@ class _MedicationHistoryScreenState
       case 'dilewati':
         return 'skipped';
 
+      case 'missed':
+      case 'terlewat':
+        return 'missed';
+
       default:
         return status ?? '';
     }
   }
 
-  String _getInstructionText(
-    String status,
-    String mealInstruction,
-  ) {
+  bool isTakenStatus(String status) {
+    return status == 'taken';
+  }
+
+  String _getInstructionText(String status, String mealInstruction) {
     if (status == 'skipped') {
       return 'Jadwal dilewati';
+    }
+
+    if (status == 'missed') {
+      return 'Jadwal terlewat';
     }
 
     if (mealInstruction.isNotEmpty) {
       return mealInstruction;
     }
 
-    return 'Diminum';
+    if (status == 'taken') {
+      return 'Diminum';
+    }
+
+    return '';
   }
 
   DateTime? _parseDateTime(dynamic value) {
@@ -693,17 +613,13 @@ class _MedicationHistoryScreenState
       return value.toLocal();
     }
 
-    return DateTime.tryParse(
-      value.toString(),
-    )?.toLocal();
+    return DateTime.tryParse(value.toString())?.toLocal();
   }
 
   String _dateKey(DateTime date) {
-    final month =
-        date.month.toString().padLeft(2, '0');
+    final month = date.month.toString().padLeft(2, '0');
 
-    final day =
-        date.day.toString().padLeft(2, '0');
+    final day = date.day.toString().padLeft(2, '0');
 
     return '${date.year}-$month-$day';
   }
@@ -728,11 +644,9 @@ class _MedicationHistoryScreenState
   }
 
   String _formatTime(DateTime date) {
-    final hour =
-        date.hour.toString().padLeft(2, '0');
+    final hour = date.hour.toString().padLeft(2, '0');
 
-    final minute =
-        date.minute.toString().padLeft(2, '0');
+    final minute = date.minute.toString().padLeft(2, '0');
 
     return '$hour.$minute';
   }

@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:flutter/services.dart';
 
 import '../food/food_recommendation_screen.dart';
 import '../../config/app_constant.dart';
@@ -11,6 +12,7 @@ import '../../routes/app_routes.dart';
 import '../medication/add_medication_screen.dart';
 import '../medication/edit_medication_screen.dart';
 import '../../services/medication_service.dart';
+import '../../services/notification_service.dart';
 import '../../services/meal_service.dart';
 import '../widgets/medication_card.dart';
 
@@ -40,17 +42,18 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoadingMedications = true;
   String? _medicationError;
   Timer? _statusRefreshTimer;
+  Timer? _missedSyncTimer;
   final Set<String> _recordedMealIds = {};
   final Set<String> _savingMealIds = {};
+  final Map<String, DateTime> _mealSnoozedUntil = {};
+  final Map<String, int> _mealReminderCounts = {};
+  bool _isMealReminderDialogOpen = false;
+  final Map<String, DateTime> _medicationSnoozedUntil = {};
+  bool _isMedicationReminderDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
-
-    final currentUser = Supabase.instance.client.auth.currentUser;
-
-    debugPrint('SAJAGA USER ID: ${currentUser?.id}');
-    debugPrint('SAJAGA EMAIL: ${currentUser?.email}');
 
     _loadUserName();
     _loadTodayMedications();
@@ -58,8 +61,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Perbarui status waktu secara berkala tanpa mengambil ulang data Supabase.
     _statusRefreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _medicationSchedules.isNotEmpty) {
+      if (!mounted) return;
+
+      if (_medicationSchedules.isNotEmpty || _mealSchedules.isNotEmpty) {
         setState(() {});
+      }
+
+      _showMedicationReminderIfDue();
+      _showMealReminderIfDue();
+    });
+
+    // Periksa dan catat jadwal obat yang terlewat setiap 1 menit.
+    _missedSyncTimer = Timer.periodic(const Duration(minutes: 1), (_) async {
+      if (!mounted) return;
+
+      try {
+        await _medicationService.syncMissedMedicationActivities();
+      } catch (e) {
+        debugPrint('Gagal sinkronisasi jadwal terlewat: $e');
       }
     });
   }
@@ -67,6 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _statusRefreshTimer?.cancel();
+    _missedSyncTimer?.cancel();
     super.dispose();
   }
 
@@ -105,6 +125,402 @@ class _HomeScreenState extends State<HomeScreen> {
         _isLoadingMeals = false;
       });
     }
+  }
+
+  Map<String, dynamic>? _getDueMealReminder() {
+    final now = DateTime.now();
+
+    final dueSchedules = _mealSchedules.where((schedule) {
+      final id = schedule['id']?.toString();
+
+      if (id == null || id.isEmpty) return false;
+
+      if (_recordedMealIds.contains(id)) return false;
+
+      // Maksimal dua kali pengingat.
+      final reminderCount = _mealReminderCounts[id] ?? 0;
+
+      if (reminderCount >= 2) return false;
+
+      // Periksa waktu penundaan.
+      final snoozedUntil = _mealSnoozedUntil[id];
+
+      if (snoozedUntil != null && now.isBefore(snoozedUntil)) {
+        return false;
+      }
+
+      final rawTime = schedule['schedule_time']?.toString() ?? '';
+      final parts = rawTime.split(':');
+
+      if (parts.length < 2) return false;
+
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+
+      if (hour == null || minute == null) return false;
+
+      final scheduledTime = DateTime(
+        now.year,
+        now.month,
+        now.day,
+        hour,
+        minute,
+      );
+
+      return !now.isBefore(scheduledTime);
+    }).toList();
+
+    if (dueSchedules.isEmpty) return null;
+
+    dueSchedules.sort((a, b) {
+      return (a['schedule_time'] ?? '').toString().compareTo(
+        (b['schedule_time'] ?? '').toString(),
+      );
+    });
+
+    return dueSchedules.first;
+  }
+
+  void _snoozeMealReminder(Map<String, dynamic> schedule) {
+    final id = schedule['id']?.toString();
+
+    if (id == null || id.isEmpty) return;
+
+    final reminderCount = _mealReminderCounts[id] ?? 0;
+
+    if (reminderCount >= 2) return;
+
+    setState(() {
+      _mealSnoozedUntil[id] = DateTime.now().add(const Duration(minutes: 10));
+    });
+  }
+
+  void _showMealReminderIfDue() {
+    if (!mounted ||
+        _isMealReminderDialogOpen ||
+        _isMedicationReminderDialogOpen) {
+      return;
+    }
+
+    final schedule = _getDueMealReminder();
+
+    if (schedule == null) return;
+
+    final scheduleId = schedule['id']?.toString() ?? '';
+
+    if (scheduleId.isEmpty) return;
+
+    // Tandai kemunculan pertama atau kedua.
+    _mealReminderCounts[scheduleId] =
+        (_mealReminderCounts[scheduleId] ?? 0) + 1;
+
+    _isMealReminderDialogOpen = true;
+
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: false,
+      barrierLabel: 'Pengingat makan',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 350),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        return _buildMealReminderDialog(schedule);
+      },
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final curvedAnimation = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutBack,
+          reverseCurve: Curves.easeIn,
+        );
+
+        return FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(scale: curvedAnimation, child: child),
+        );
+      },
+    ).whenComplete(() {
+      _isMealReminderDialogOpen = false;
+    });
+  }
+
+  Map<String, dynamic>? _getDueMedicationReminder() {
+    if (_isLoadingMedications) return null;
+
+    final now = DateTime.now();
+
+    final dueSchedules = _medicationSchedules.where((schedule) {
+      final id = schedule['id']?.toString();
+
+      if (id == null || id.isEmpty) return false;
+
+      if (schedule['is_taken'] == true || schedule['is_skipped'] == true) {
+        return false;
+      }
+
+      final snoozedUntil = _medicationSnoozedUntil[id];
+
+      if (snoozedUntil != null && now.isBefore(snoozedUntil)) {
+        return false;
+      }
+
+      final rawTime = schedule['schedule_time']?.toString() ?? '';
+      final parts = rawTime.split(':');
+
+      if (parts.length < 2) return false;
+
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+
+      if (hour == null || minute == null) return false;
+
+      final scheduledTime = DateTime(
+        now.year,
+        now.month,
+        now.day,
+        hour,
+        minute,
+      );
+
+      return !now.isBefore(scheduledTime);
+    }).toList();
+
+    if (dueSchedules.isEmpty) return null;
+
+    dueSchedules.sort((a, b) {
+      return (a['schedule_time'] ?? '').toString().compareTo(
+        (b['schedule_time'] ?? '').toString(),
+      );
+    });
+
+    return dueSchedules.first;
+  }
+
+  void _snoozeMedicationReminder(Map<String, dynamic> schedule) {
+    final id = schedule['id']?.toString();
+
+    if (id == null || id.isEmpty) return;
+
+    setState(() {
+      _medicationSnoozedUntil[id] = DateTime.now().add(
+        const Duration(minutes: 10),
+      );
+    });
+  }
+
+  void _showMedicationReminderIfDue() {
+    if (!mounted ||
+        _isMedicationReminderDialogOpen ||
+        _isMealReminderDialogOpen) {
+      return;
+    }
+
+    final schedule = _getDueMedicationReminder();
+
+    if (schedule == null) return;
+
+    final scheduleId = schedule['id']?.toString() ?? '';
+
+    if (scheduleId.isEmpty) return;
+
+    _isMedicationReminderDialogOpen = true;
+
+    // Memberikan getaran dan suara saat pengingat obat muncul.
+    HapticFeedback.vibrate();
+    SystemSound.play(SystemSoundType.alert);
+
+    showGeneralDialog(
+      context: context,
+      useRootNavigator: true,
+      barrierDismissible: false,
+      barrierLabel: 'Pengingat obat',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 350),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        return _buildMedicationReminderDialog(schedule);
+      },
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final curvedAnimation = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutBack,
+          reverseCurve: Curves.easeIn,
+        );
+
+        return FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(scale: curvedAnimation, child: child),
+        );
+      },
+    ).whenComplete(() {
+      _isMedicationReminderDialogOpen = false;
+    });
+  }
+
+  Widget _buildMedicationReminderDialog(Map<String, dynamic> schedule) {
+    final medicationName = schedule['medication_name']?.toString() ?? 'Obat';
+
+    final dose = schedule['medication_dose']?.toString() ?? '';
+
+    final rawTime = schedule['schedule_time']?.toString() ?? '';
+    final parts = rawTime.split(':');
+
+    final timeLabel = parts.length >= 2
+        ? '${parts[0].padLeft(2, '0')}:${parts[1].padLeft(2, '0')}'
+        : rawTime;
+
+    final scheduleId = schedule['id']?.toString() ?? '';
+
+    final isSaving = _savingMedicationIds.contains(scheduleId);
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.all(22),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEFF6FF),
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: const Color(0xFFBFDBFE)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x33000000),
+              blurRadius: 25,
+              offset: Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: const BoxDecoration(
+                color: Color(0xFFDBEAFE),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.medication_rounded,
+                color: Color(0xFF2563EB),
+                size: 36,
+              ),
+            ),
+            const SizedBox(height: 17),
+            const Text(
+              'Waktunya Minum Obat!',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Color(0xFF1E40AF),
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 9),
+            const Text(
+              'Jadwal minum obat kamu sudah tiba.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFF1E3A8A), fontSize: 13),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              medicationName,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Color(0xFF1D4ED8),
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            if (dose.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                dose,
+                style: const TextStyle(color: Color(0xFF475569), fontSize: 13),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Text(
+              timeLabel,
+              style: const TextStyle(
+                color: Color(0xFF2563EB),
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: isSaving
+                        ? null
+                        : () {
+                            _snoozeMedicationReminder(schedule);
+                            Navigator.of(context, rootNavigator: true).pop();
+                          },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF1D4ED8),
+                      side: const BorderSide(color: Color(0xFF93C5FD)),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(30),
+                      ),
+                    ),
+                    child: const Text(
+                      'Ingatkan 10 Menit Lagi',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: isSaving
+                        ? null
+                        : () async {
+                            final success = await _markMedicationTaken(
+                              schedule,
+                            );
+
+                            if (!mounted) return;
+
+                            if (success) {
+                              _medicationSnoozedUntil.remove(scheduleId);
+                              Navigator.of(context, rootNavigator: true).pop();
+                            }
+                          },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF2563EB),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(30),
+                      ),
+                    ),
+                    child: isSaving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text(
+                            'Minum Sekarang',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openMealSchedule() async {
@@ -177,14 +593,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     try {
+      await _medicationService.syncMissedMedicationActivities();
+
       final schedules = await _medicationService.getTodaySchedules();
 
       if (!mounted) return;
 
       setState(() {
-        _medicationSchedules = schedules
-            .where((item) => item['is_skipped'] != true)
-            .toList();
+        _medicationSchedules = schedules;
 
         _isLoadingMedications = false;
       });
@@ -202,16 +618,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   final Set<String> _savingMedicationIds = {};
 
-  Future<void> _markMedicationTaken(Map<String, dynamic> schedule) async {
+  Future<bool> _markMedicationTaken(Map<String, dynamic> schedule) async {
     final scheduleId = schedule['id']?.toString();
 
     if (scheduleId == null || scheduleId.isEmpty) {
       _showPrototypeMessage('ID jadwal obat tidak ditemukan.');
-      return;
+      return false;
     }
 
-    // Cegah pengguna menekan tombol berulang kali.
-    if (_savingMedicationIds.contains(scheduleId)) return;
+    if (_savingMedicationIds.contains(scheduleId)) return false;
 
     setState(() {
       _savingMedicationIds.add(scheduleId);
@@ -220,17 +635,32 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       await _medicationService.markMedicationAsTaken(scheduleId: scheduleId);
 
-      if (!mounted) return;
+      await NotificationService.instance.syncMedicationReminders();
 
-      _showPrototypeMessage('Obat berhasil dicatat sebagai diminum.');
+      if (!mounted) return false;
 
       await _loadTodayMedications();
+
+      if (!mounted) return false;
+
+      final isTaken = _medicationSchedules.any(
+        (item) =>
+            item['id']?.toString() == scheduleId && item['is_taken'] == true,
+      );
+
+      if (isTaken) {
+        _showPrototypeMessage('Obat berhasil dicatat sebagai diminum.');
+      }
+
+      return isTaken;
     } catch (e) {
       debugPrint('Gagal mencatat konsumsi obat: $e');
 
       if (mounted) {
         _showPrototypeMessage('Gagal mencatat konsumsi obat: $e');
       }
+
+      return false;
     } finally {
       if (mounted) {
         setState(() {
@@ -282,6 +712,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       await _medicationService.markMedicationAsSkipped(scheduleId: scheduleId);
+
+      await NotificationService.instance.syncMedicationReminders();
 
       if (!mounted) return;
 
@@ -418,168 +850,260 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openRescheduleForNextDose(
     Map<String, dynamic> missedSchedule,
   ) async {
-    try {
-      final medicationId = missedSchedule['medication_id']?.toString();
-      final missedScheduleId = missedSchedule['id']?.toString();
+    await _openEditCurrentSchedule(missedSchedule);
+  }
 
-      if (medicationId == null ||
-          medicationId.isEmpty ||
-          missedScheduleId == null ||
-          missedScheduleId.isEmpty) {
-        throw Exception('Data jadwal obat tidak lengkap.');
-      }
+  Widget _buildMealReminderDialog(Map<String, dynamic> schedule) {
+    final type = (schedule['meal_type'] ?? '').toString().toLowerCase();
 
-      // Ambil jadwal obat beserta override yang berlaku hari ini.
-      final schedules = await _medicationService
-          .getMedicationSchedulesWithOverrides(medicationId);
+    final mealLabel = switch (type) {
+      'breakfast' || 'sarapan' => 'Sarapan',
+      'lunch' || 'makan siang' => 'Makan Siang',
+      'dinner' || 'makan malam' => 'Makan Malam',
+      _ => 'Jadwal Makan',
+    };
 
-      if (schedules.isEmpty) {
-        _showPrototypeMessage('Tidak ada jadwal obat yang dapat diatur.');
-        return;
-      }
+    final rawTime = (schedule['schedule_time'] ?? '').toString();
+    final parts = rawTime.split(':');
 
-      int getMinutes(String? value) {
-        final parts = (value ?? '').split(':');
-        if (parts.length < 2) return -1;
+    final timeLabel = parts.length >= 2
+        ? '${parts[0].padLeft(2, '0')}:${parts[1].padLeft(2, '0')}'
+        : rawTime;
 
-        final hour = int.tryParse(parts[0]) ?? -1;
-        final minute = int.tryParse(parts[1]) ?? -1;
+    final scheduleId = schedule['id']?.toString() ?? '';
 
-        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-          return -1;
-        }
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.all(22),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFF7ED),
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: const Color(0xFFFED7AA)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x33000000),
+              blurRadius: 25,
+              offset: Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: const BoxDecoration(
+                color: Color(0xFFFFEDD5),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.restaurant,
+                color: Color(0xFFEA580C),
+                size: 34,
+              ),
+            ),
+            const SizedBox(height: 17),
+            const Text(
+              'Waktunya Makan!',
+              style: TextStyle(
+                color: Color(0xFF9A3412),
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 9),
+            Text(
+              'Jadwal $mealLabel kamu sudah tiba.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xFF7C2D12), fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              timeLabel,
+              style: const TextStyle(
+                color: Color(0xFFEA580C),
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 5),
+            const Text(
+              'Jangan lupa jaga pola makanmu, ya!',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFF9A3412), fontSize: 12),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      _snoozeMealReminder(schedule);
+                      Navigator.of(context, rootNavigator: true).pop();
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF9A3412),
+                      side: const BorderSide(color: Color(0xFFFDBA74)),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(30),
+                      ),
+                    ),
+                    child: const Text('Nanti'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () async {
+                      await _markMealTaken(schedule);
 
-        return hour * 60 + minute;
-      }
+                      if (mounted && _recordedMealIds.contains(scheduleId)) {
+                        Navigator.of(context, rootNavigator: true).pop();
+                      }
+                    },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFEA580C),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(30),
+                      ),
+                    ),
+                    child: const Text(
+                      'Sudah Makan',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-      // Periksa riwayat agar jadwal yang sudah diminum tidak dipilih lagi.
-      final scheduleIds = schedules
-          .map((item) => item['id'].toString())
-          .toList();
+  Widget _buildMealReminderBanner() {
+    final schedule = _getDueMealReminder();
 
-      final now = DateTime.now();
-      final startOfDay = DateTime(now.year, now.month, now.day);
-      final startOfTomorrow = startOfDay.add(const Duration(days: 1));
+    if (schedule == null) {
+      return const SizedBox.shrink();
+    }
 
-      String formatTimestamp(DateTime value) {
-        return '${value.year.toString().padLeft(4, '0')}-'
-            '${value.month.toString().padLeft(2, '0')}-'
-            '${value.day.toString().padLeft(2, '0')} '
-            '${value.hour.toString().padLeft(2, '0')}:'
-            '${value.minute.toString().padLeft(2, '0')}:'
-            '${value.second.toString().padLeft(2, '0')}';
-      }
+    final scheduleId = schedule['id']?.toString() ?? '';
 
-      final histories = await Supabase.instance.client
-          .from('activity_histories')
-          .select('medication_schedule_id')
-          .inFilter('medication_schedule_id', scheduleIds)
-          .eq('status', 'taken')
-          .gte('activity_time', formatTimestamp(startOfDay))
-          .lt('activity_time', formatTimestamp(startOfTomorrow));
+    if ((_mealReminderCounts[scheduleId] ?? 0) == 0) {
+      _mealReminderCounts[scheduleId] = 1;
+    }
 
-      final takenScheduleIds = histories
-          .map<String>((item) => item['medication_schedule_id'].toString())
-          .toSet();
+    final type = (schedule['meal_type'] ?? '').toString().toLowerCase();
 
-      final currentMinutes = now.hour * 60 + now.minute;
+    final mealLabel = switch (type) {
+      'breakfast' || 'sarapan' => 'Sarapan',
+      'lunch' || 'makan siang' => 'Makan Siang',
+      'dinner' || 'makan malam' => 'Makan Malam',
+      _ => 'Jadwal Makan',
+    };
 
-      // Pilih jadwal aktif yang belum diminum dan waktunya masih akan datang.
-      // Jadwal yang sedang terlewat tidak dipilih sebagai jadwal pengganti.
-      final nextSchedules = schedules.where((item) {
-        final itemId = item['id'].toString();
-        final itemTime = getMinutes(item['schedule_time']?.toString());
+    final rawTime = (schedule['schedule_time'] ?? '').toString();
+    final parts = rawTime.split(':');
 
-        return itemId != missedScheduleId &&
-            item['is_active'] != false &&
-            !takenScheduleIds.contains(itemId) &&
-            itemTime > currentMinutes;
-      }).toList();
+    final timeLabel = parts.length >= 2
+        ? '${parts[0].padLeft(2, '0')}:${parts[1].padLeft(2, '0')}'
+        : rawTime;
 
-      nextSchedules.sort((a, b) {
-        return getMinutes(a['schedule_time']?.toString())
-            .compareTo(getMinutes(b['schedule_time']?.toString()));
-      });
+    final isSaving = _savingMealIds.contains(scheduleId);
 
-      if (nextSchedules.isEmpty) {
-        _showPrototypeMessage(
-          'Tidak ada jadwal berikutnya yang belum diminum hari ini.',
-        );
-        return;
-      }
-
-      final nextSchedule = nextSchedules.first;
-      final rawTime = nextSchedule['schedule_time']?.toString() ?? '';
-      final parts = rawTime.split(':');
-
-      if (parts.length < 2) {
-        throw Exception('Format waktu jadwal berikutnya tidak valid.');
-      }
-
-      final hour = int.tryParse(parts[0]);
-      final minute = int.tryParse(parts[1]);
-
-      if (hour == null ||
-          minute == null ||
-          hour < 0 ||
-          hour > 23 ||
-          minute < 0 ||
-          minute > 59) {
-        throw Exception('Waktu jadwal berikutnya tidak valid.');
-      }
-
-      final timeLabel = hour < 11
-          ? 'Pagi'
-          : hour < 15
-          ? 'Siang'
-          : hour < 18
-          ? 'Sore'
-          : 'Malam';
-
-      final frequency = schedules.length == 1
-          ? '1x Sehari'
-          : schedules.length == 2
-          ? '2x Sehari'
-          : schedules.length == 3
-          ? '3x Sehari'
-          : 'Sesuai Jadwal';
-
-      if (!mounted) return;
-
-      final result = await Navigator.push<bool>(
-        context,
-        MaterialPageRoute(
-          builder: (context) => EditMedicationScreen(
-            medicationId: medicationId,
-            medicationName:
-                nextSchedule['medication_name']?.toString() ?? 'Obat',
-            dosage: nextSchedule['medication_dose']?.toString() ?? '',
-            frequency: frequency,
-            mealInstruction: nextSchedule['meal_instruction']?.toString() ?? '',
-            initialSchedules: [
-              EditableSchedule(
-                id: nextSchedule['id'].toString(),
-                label: timeLabel,
-                time:
-                    '${hour.toString().padLeft(2, '0')}.'
-                    '${minute.toString().padLeft(2, '0')}',
-                tag: 'Berikutnya',
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF7ED),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFFED7AA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.restaurant, color: Color(0xFFEA580C), size: 21),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Waktunya Makan!',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF9A3412),
+                  ),
+                ),
+              ),
+              Text(
+                timeLabel,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFEA580C),
+                ),
               ),
             ],
           ),
-        ),
-      );
-
-      if (result == true && mounted) {
-        await _loadTodayMedications();
-      }
-    } catch (e) {
-      debugPrint('Gagal membuka pengaturan ulang: $e');
-
-      if (mounted) {
-        _showPrototypeMessage('Gagal membuka pengaturan ulang: $e');
-      }
-    }
+          const SizedBox(height: 8),
+          Text(
+            'Jadwal $mealLabel sudah tiba. Jangan lupa makan, ya!',
+            style: const TextStyle(
+              fontSize: 12,
+              color: Color(0xFF7C2D12),
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: isSaving
+                      ? null
+                      : () => _snoozeMealReminder(schedule),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF9A3412),
+                    side: const BorderSide(color: Color(0xFFFDBA74)),
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                  child: const Text('Nanti'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: isSaving ? null : () => _markMealTaken(schedule),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFEA580C),
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                  child: isSaving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text('Sudah Makan'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -598,7 +1122,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _buildGreeting(),
-                    const SizedBox(height: 17),
+                    const SizedBox(height: 14),
+                    _buildMealReminderBanner(),
+                    const SizedBox(height: 3),
                     Row(
                       children: [
                         Expanded(
@@ -670,6 +1196,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 8),
                     _buildMealScheduleContent(),
+
+                    const SizedBox(height: 20),
+
+                    const SizedBox(height: 30),
                   ],
                 ),
               ),
@@ -989,10 +1519,13 @@ class _HomeScreenState extends State<HomeScreen> {
     // - 05:00 sampai sebelum 60:00 setelah jadwal: late.
     // - 60:00 atau lebih setelah jadwal: missed.
     final bool isTaken = schedule['is_taken'] == true;
+    final bool isSkipped = schedule['is_skipped'] == true;
 
     final MedicationStatus status;
 
-    if (isTaken) {
+    if (isSkipped) {
+      status = MedicationStatus.skipped;
+    } else if (isTaken) {
       status = MedicationStatus.taken;
     } else if (elapsedSinceSchedule.isNegative) {
       status = MedicationStatus.upcoming;

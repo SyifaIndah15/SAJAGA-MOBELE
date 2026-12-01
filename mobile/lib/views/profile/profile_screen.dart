@@ -33,11 +33,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _suaraGetar = true;
 
   int _selectedHistoryTab = 0;
+  bool _isLoadingHistory = true;
+
+  List<Map<String, dynamic>> _medicationHistory = [];
+  List<Map<String, dynamic>> _mealHistory = [];
 
   @override
   void initState() {
     super.initState();
     _loadProfile();
+    _loadPreviewHistory();
   }
 
   // Mengambil nama pengguna dari tabel users.
@@ -82,9 +87,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Profil gagal dimuat dari database.'),
-        ),
+        const SnackBar(content: Text('Profil gagal dimuat dari database.')),
       );
 
       debugPrint('Gagal memuat profil: $e');
@@ -202,10 +205,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     decoration: BoxDecoration(
                       color: AppColors.primary,
                       shape: BoxShape.circle,
-                      border: Border.all(
-                        color: AppColors.white,
-                        width: 2,
-                      ),
+                      border: Border.all(color: AppColors.white, width: 2),
                     ),
                     child: const Icon(
                       Icons.edit,
@@ -229,9 +229,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            _userEmail.isNotEmpty
-                ? _userEmail
-                : 'Email tidak tersedia',
+            _userEmail.isNotEmpty ? _userEmail : 'Email tidak tersedia',
             style: const TextStyle(
               fontWeight: FontWeight.w400,
               fontSize: 12,
@@ -281,6 +279,81 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
+  Future<void> _loadPreviewHistory() async {
+    final supabase = Supabase.instance.client;
+    final user = supabase.auth.currentUser;
+
+    if (user == null) {
+      if (!mounted) return;
+      setState(() => _isLoadingHistory = false);
+      return;
+    }
+
+    try {
+      // Mengambil 2 riwayat obat terbaru.
+      final medicationResult = await supabase
+          .from('activity_histories')
+          .select('''
+          id,
+          medication_schedule_id,
+          status,
+          activity_time,
+          medication_schedules!inner(
+            id,
+            schedule_time,
+            meal_instruction,
+            medications!inner(
+              id,
+              name,
+              dose
+            )
+          )
+        ''')
+          .eq('medication_schedules.medications.user_id', user.id)
+          .not('medication_schedule_id', 'is', null)
+          .order('activity_time', ascending: false)
+          .limit(2);
+
+      // Mengambil 2 riwayat makan terbaru.
+      final mealResult = await supabase
+          .from('activity_histories')
+          .select('''
+          id,
+          meal_schedule_id,
+          status,
+          activity_time,
+          meal_schedules!inner(
+            id,
+            user_id,
+            meal_type,
+            schedule_time
+          )
+        ''')
+          .eq('meal_schedules.user_id', user.id)
+          .not('meal_schedule_id', 'is', null)
+          .order('activity_time', ascending: false)
+          .limit(2);
+
+      if (!mounted) return;
+
+      setState(() {
+        _medicationHistory = List<Map<String, dynamic>>.from(medicationResult);
+
+        _mealHistory = List<Map<String, dynamic>>.from(mealResult);
+
+        _isLoadingHistory = false;
+      });
+    } catch (e) {
+      debugPrint('Gagal memuat preview riwayat: $e');
+
+      if (!mounted) return;
+
+      setState(() {
+        _isLoadingHistory = false;
+      });
+    }
+  }
+
   // Bagian riwayat.
   Widget _buildHistorySection() {
     return ProfileSection(
@@ -318,23 +391,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
       child: Row(
         children: [
-          _buildTabItem(
-            title: 'Riwayat Obat',
-            index: 0,
-          ),
-          _buildTabItem(
-            title: 'Riwayat Makan',
-            index: 1,
-          ),
+          _buildTabItem(title: 'Riwayat Obat', index: 0),
+          _buildTabItem(title: 'Riwayat Makan', index: 1),
         ],
       ),
     );
   }
 
-  Widget _buildTabItem({
-    required String title,
-    required int index,
-  }) {
+  Widget _buildTabItem({required String title, required int index}) {
     final bool isSelected = _selectedHistoryTab == index;
 
     return Expanded(
@@ -347,9 +411,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
-            color: isSelected
-                ? AppColors.white
-                : Colors.transparent,
+            color: isSelected ? AppColors.white : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
             boxShadow: isSelected
                 ? [
@@ -365,13 +427,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: Text(
               title,
               style: TextStyle(
-                color: isSelected
-                    ? AppColors.primary
-                    : AppColors.grey,
+                color: isSelected ? AppColors.primary : AppColors.grey,
                 fontSize: 12,
-                fontWeight: isSelected
-                    ? FontWeight.w600
-                    : FontWeight.w400,
+                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
               ),
             ),
           ),
@@ -381,44 +439,122 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   // Data riwayat sementara untuk ringkasan Profil.
+
   List<Widget> _getHistoryItems() {
-    if (_selectedHistoryTab == 0) {
-      return [
-        HistoryItemCard(
-          icon: Icons.medication,
-          title: 'Paracetamol',
-          subtitle: 'Hari ini • 08:05 WIB',
-          status: 'Diminum',
-          isSuccess: true,
-        ),
-        const SizedBox(height: 8),
-        HistoryItemCard(
-          icon: Icons.medication,
-          title: 'Vitamin C 500mg',
-          subtitle: 'Kemarin • 20:00 WIB',
-          status: 'Diminum',
-          isSuccess: true,
+    if (_isLoadingHistory) {
+      return const [
+        Padding(
+          padding: EdgeInsets.all(20),
+          child: Center(
+            child: CircularProgressIndicator(color: AppColors.primary),
+          ),
         ),
       ];
     }
 
-    return [
-      HistoryItemCard(
-        icon: Icons.wb_sunny,
-        title: 'Sarapan Pagi',
-        subtitle: 'Hari ini • 07:15 WIB',
-        status: 'Selesai',
-        isSuccess: true,
-      ),
-      const SizedBox(height: 8),
-      HistoryItemCard(
-        icon: Icons.wb_sunny,
-        title: 'Makan Siang',
-        subtitle: 'Hari ini • 12:30 WIB',
-        status: 'Selesai',
-        isSuccess: true,
-      ),
-    ];
+    final history = _selectedHistoryTab == 0
+        ? _medicationHistory
+        : _mealHistory;
+
+    if (history.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Center(
+            child: Text(
+              _selectedHistoryTab == 0
+                  ? 'Belum ada riwayat obat.'
+                  : 'Belum ada riwayat makan.',
+              style: const TextStyle(fontSize: 12, color: AppColors.grey),
+            ),
+          ),
+        ),
+      ];
+    }
+
+    return history.map((item) {
+      final activityTime = DateTime.tryParse(
+        item['activity_time']?.toString() ?? '',
+      )?.toLocal();
+
+      final time = activityTime == null
+          ? '-'
+          : '${activityTime.hour.toString().padLeft(2, '0')}:'
+                '${activityTime.minute.toString().padLeft(2, '0')} WIB';
+
+      String dateLabel = '';
+
+      if (activityTime != null) {
+        final now = DateTime.now();
+        final today = DateTime(now.year, now.month, now.day);
+        final activityDate = DateTime(
+          activityTime.year,
+          activityTime.month,
+          activityTime.day,
+        );
+
+        final difference = today.difference(activityDate).inDays;
+
+        dateLabel = difference == 0
+            ? 'Hari ini'
+            : difference == 1
+            ? 'Kemarin'
+            : '${activityTime.day}/${activityTime.month}/${activityTime.year}';
+      }
+
+      final status = item['status']?.toString().toLowerCase().trim() ?? '';
+
+      String statusLabel;
+      bool isSuccess;
+
+      if (_selectedHistoryTab == 0) {
+        statusLabel = status == 'taken'
+            ? 'Diminum'
+            : status == 'skipped'
+            ? 'Dilewati'
+            : 'Terlewat';
+
+        isSuccess = status == 'taken';
+      } else {
+        statusLabel =
+            status == 'taken' || status == 'completed' || status == 'done'
+            ? 'Selesai'
+            : status == 'skipped'
+            ? 'Dilewati'
+            : 'Terlewat';
+
+        isSuccess =
+            status == 'taken' || status == 'completed' || status == 'done';
+      }
+
+      String title;
+
+      if (_selectedHistoryTab == 0) {
+        final schedule = item['medication_schedules'] as Map<String, dynamic>?;
+
+        final medication = schedule?['medications'] as Map<String, dynamic>?;
+
+        title = medication?['name']?.toString() ?? 'Obat';
+      } else {
+        final schedule = item['meal_schedules'] as Map<String, dynamic>?;
+
+        final mealType = schedule?['meal_type']?.toString() ?? 'Makan';
+
+        title = mealType;
+      }
+
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: HistoryItemCard(
+          icon: _selectedHistoryTab == 0 ? Icons.medication : Icons.wb_sunny,
+          title: title,
+          subtitle: '$dateLabel • $time',
+          status: statusLabel,
+          isSuccess: isSuccess,
+          isMissed: status == 'missed',
+        ),
+      );
+    }).toList();
   }
 
   // Bantuan dan dukungan.
@@ -481,8 +617,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               actions: [
                 TextButton(
-                  onPressed: () =>
-                      Navigator.pop(dialogContext),
+                  onPressed: () => Navigator.pop(dialogContext),
                   child: const Text(
                     'Batal',
                     style: TextStyle(
@@ -513,17 +648,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       if (!mounted) return;
 
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Gagal logout: $e'),
-                        ),
+                        SnackBar(content: Text('Gagal logout: $e')),
                       );
                     }
                   },
                   child: const Text(
                     'Keluar',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -584,10 +715,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
       onTap: (index) {
         if (index == 0) {
-          Navigator.pushReplacementNamed(
-            context,
-            AppRoutes.home,
-          );
+          Navigator.pushReplacementNamed(context, AppRoutes.home);
         }
       },
       items: const [
@@ -622,9 +750,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   // Dialog edit profil dan penyimpanan nama ke Supabase.
   void _showEditProfileDialog() {
-    final nameController = TextEditingController(
-      text: _userName,
-    );
+    final nameController = TextEditingController(text: _userName);
 
     bool saving = false;
 
@@ -656,9 +782,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: saving
-                  ? null
-                  : () => Navigator.pop(dialogContext),
+              onPressed: saving ? null : () => Navigator.pop(dialogContext),
               child: const Text('Batal'),
             ),
             ElevatedButton(
@@ -672,35 +796,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
               onPressed: saving
                   ? null
                   : () async {
-                      final newName =
-                          nameController.text.trim();
+                      final newName = nameController.text.trim();
 
                       if (newName.isEmpty) {
-                        ScaffoldMessenger.of(
-                          this.context,
-                        ).showSnackBar(
+                        ScaffoldMessenger.of(this.context).showSnackBar(
                           const SnackBar(
-                            content: Text(
-                              'Nama tidak boleh kosong.',
-                            ),
+                            content: Text('Nama tidak boleh kosong.'),
                           ),
                         );
                         return;
                       }
 
-                      final supabase =
-                          Supabase.instance.client;
-                      final user =
-                          supabase.auth.currentUser;
+                      final supabase = Supabase.instance.client;
+                      final user = supabase.auth.currentUser;
 
                       if (user == null) {
-                        ScaffoldMessenger.of(
-                          this.context,
-                        ).showSnackBar(
+                        ScaffoldMessenger.of(this.context).showSnackBar(
                           const SnackBar(
-                            content: Text(
-                              'Silakan login kembali.',
-                            ),
+                            content: Text('Silakan login kembali.'),
                           ),
                         );
                         return;
@@ -733,22 +846,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         if (!mounted) return;
 
                         setState(() {
-                          _userName =
-                              result['name'] as String? ??
-                                  newName;
+                          _userName = result['name'] as String? ?? newName;
                         });
 
                         if (dialogContext.mounted) {
                           Navigator.pop(dialogContext);
                         }
 
-                        ScaffoldMessenger.of(
-                          this.context,
-                        ).showSnackBar(
+                        ScaffoldMessenger.of(this.context).showSnackBar(
                           const SnackBar(
-                            content: Text(
-                              'Nama profil berhasil diperbarui!',
-                            ),
+                            content: Text('Nama profil berhasil diperbarui!'),
                           ),
                         );
                       } catch (e) {
@@ -758,14 +865,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                         if (!mounted) return;
 
-                        ScaffoldMessenger.of(
-                          this.context,
-                        ).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Gagal menyimpan nama: $e',
-                            ),
-                          ),
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          SnackBar(content: Text('Gagal menyimpan nama: $e')),
                         );
                       }
                     },
@@ -780,9 +881,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     )
                   : const Text(
                       'Simpan',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: TextStyle(fontWeight: FontWeight.w600),
                     ),
             ),
           ],

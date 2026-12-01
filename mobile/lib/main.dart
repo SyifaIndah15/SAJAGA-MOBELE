@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/supabase_config.dart';
 import 'routes/app_routes.dart';
+import 'services/notification_service.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -29,6 +31,16 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp> {
   StreamSubscription<AuthState>? _authSubscription;
 
+  Future<void> _syncMedicationReminders() async {
+    try {
+      await NotificationService.instance.syncMedicationReminders();
+      debugPrint('Sinkronisasi notifikasi obat berhasil.');
+    } catch (error, stackTrace) {
+      debugPrint('Gagal sinkronisasi notifikasi: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -41,6 +53,13 @@ class _MyAppState extends State<MyApp> {
           AppRoutes.resetPassword,
           (route) => false,
         );
+      }
+
+      if (!kIsWeb &&
+          data.session != null &&
+          (data.event == AuthChangeEvent.initialSession ||
+              data.event == AuthChangeEvent.signedIn)) {
+        unawaited(_syncMedicationReminders());
       }
     });
   }

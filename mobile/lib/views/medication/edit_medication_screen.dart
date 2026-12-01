@@ -1,8 +1,8 @@
-import '../../services/medication_service.dart';
-
 import 'package:flutter/material.dart';
 
 import '../../config/app_constant.dart';
+import '../../services/medication_service.dart';
+import '../../services/notification_service.dart';
 import '../widgets/medication_form_field.dart';
 
 class EditMedicationScreen extends StatefulWidget {
@@ -498,9 +498,9 @@ class _EditMedicationScreenState extends State<EditMedicationScreen> {
     if (_isSaving) return;
 
     if (_schedules.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Jadwal tidak ditemukan.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Jadwal tidak ditemukan.')));
       return;
     }
 
@@ -525,6 +525,8 @@ class _EditMedicationScreenState extends State<EditMedicationScreen> {
           newTime: schedule.time,
         );
       }
+
+      await NotificationService.instance.syncMedicationReminders();
 
       if (!mounted) return;
 
