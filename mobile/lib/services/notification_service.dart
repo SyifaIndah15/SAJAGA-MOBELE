@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:alarm/alarm.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -14,6 +15,10 @@ class NotificationService {
 
   final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
+
+  static const MethodChannel _alarmBridge = MethodChannel(
+    'com.example.mobile/alarm_bridge',
+  );
 
   final MedicationService _medicationService = MedicationService();
 
@@ -267,6 +272,7 @@ class NotificationService {
           notificationPlans.add(
             _MedicationNotification(
               id: notificationId,
+              scheduleId: scheduleId,
               title: 'Waktunya Minum Obat!',
               body: bodyParts.isEmpty
                   ? 'Jangan lupa minum $medicationName sesuai jadwal.'
@@ -300,12 +306,18 @@ class NotificationService {
       }
     }
 
-    // Hentikan seluruh alarm lama sebelum membuat jadwal baru.
-    final existingAlarms = await Alarm.getAlarms();
+    // Ambil ID alarm SAJAGA yang tersimpan di Android.
+    final existingMedicationAlarmIds =
+        await _alarmBridge.invokeListMethod<int>('getMedicationAlarmIds') ??
+        <int>[];
 
-    for (final alarm in existingAlarms) {
-      await Alarm.stop(alarm.id);
+    // Hentikan hanya alarm milik SAJAGA.
+    for (final alarmId in existingMedicationAlarmIds) {
+      await Alarm.stop(alarmId);
     }
+
+    // Bersihkan pemetaan alarm lama.
+    await _alarmBridge.invokeMethod<bool>('clearMedicationAlarmMappings');
 
     // Buat ulang seluruh jadwal notifikasi obat.
     for (final plan in notificationPlans) {
@@ -331,18 +343,28 @@ class NotificationService {
       );
 
       // Jadwalkan alarm suara selama 60 detik.
+      // Simpan hubungan ID alarm dengan ID jadwal obat.
+      await _alarmBridge.invokeMethod<bool>('saveAlarmMapping', {
+        'alarmId': plan.id,
+        'scheduleId': plan.scheduleId,
+        'dateKey': plan.payload.split('|').last,
+      });
+
+      // Jadwalkan alarm suara.
       await Alarm.set(
         alarmSettings: AlarmSettings(
           id: plan.id,
           dateTime: plan.scheduledDate.toLocal(),
           assetAudioPath: 'assets/sounds/sajaga_alarm.wav',
-          loopAudio: false,
+          loopAudio: true,
           vibrate: true,
-          volume: 1.0,
-          androidFullScreenIntent: false,
-          notificationSettings: const NotificationSettings(
-            title: 'Waktunya Minum Obat!',
-            body: 'Jangan lupa minum obat sesuai jadwal.',
+          androidFullScreenIntent: true,
+
+          volumeSettings: VolumeSettings.fixed(volume: 1.0),
+
+          notificationSettings: NotificationSettings(
+            title: plan.title,
+            body: plan.body,
             stopButton: 'STOP',
           ),
         ),
@@ -388,11 +410,18 @@ class NotificationService {
         '${now.month.toString().padLeft(2, '0')}-'
         '${now.day.toString().padLeft(2, '0')}';
 
-    final payload = '$_payloadPrefix$scheduleId|$dateKey';
+    final alarmId = await _alarmBridge.invokeMethod<int>(
+      'getMedicationAlarmId',
+      {'scheduleId': scheduleId, 'dateKey': dateKey},
+    );
 
-    final alarmId = _generateNotificationId(payload);
+    if (alarmId != null) {
+      await Alarm.stop(alarmId);
 
-    await Alarm.stop(alarmId);
+      await _alarmBridge.invokeMethod<bool>('removeMedicationAlarmMapping', {
+        'alarmId': alarmId,
+      });
+    }
 
     debugPrint('Alarm obat berhasil dihentikan: $scheduleId');
   }
@@ -451,6 +480,7 @@ class NotificationService {
 class _MedicationNotification {
   const _MedicationNotification({
     required this.id,
+    required this.scheduleId,
     required this.title,
     required this.body,
     required this.scheduledDate,
@@ -458,6 +488,7 @@ class _MedicationNotification {
   });
 
   final int id;
+  final String scheduleId;
   final String title;
   final String body;
   final tz.TZDateTime scheduledDate;

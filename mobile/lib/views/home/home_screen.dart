@@ -14,6 +14,7 @@ import '../medication/edit_medication_screen.dart';
 import '../../services/medication_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/meal_service.dart';
+import '../../services/medication_refresh_notifier.dart';
 import '../widgets/medication_card.dart';
 
 const Color _pageBackground = Color(0xFFF4FAFD);
@@ -50,10 +51,15 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isMealReminderDialogOpen = false;
   final Map<String, DateTime> _medicationSnoozedUntil = {};
   bool _isMedicationReminderDialogOpen = false;
+  bool _isRefreshingMedicationSchedules = false;
 
   @override
   void initState() {
     super.initState();
+
+    MedicationRefreshNotifier.revision.addListener(
+      _onMedicationSchedulesChanged,
+    );
 
     _loadUserName();
     _loadTodayMedications();
@@ -85,8 +91,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    MedicationRefreshNotifier.revision.removeListener(
+      _onMedicationSchedulesChanged,
+    );
+
     _statusRefreshTimer?.cancel();
     _missedSyncTimer?.cancel();
+
     super.dispose();
   }
 
@@ -309,7 +320,9 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showMedicationReminderIfDue() {
     if (!mounted ||
         _isMedicationReminderDialogOpen ||
-        _isMealReminderDialogOpen) {
+        _isMealReminderDialogOpen ||
+        _isRefreshingMedicationSchedules ||
+        MedicationRefreshNotifier.isProcessingAlarmAction) {
       return;
     }
 
@@ -584,6 +597,32 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _onMedicationSchedulesChanged() {
+    if (!mounted || _isRefreshingMedicationSchedules) return;
+
+    debugPrint('Perubahan status obat terdeteksi.');
+
+    // Tahan popup selama jadwal sedang dimuat ulang.
+    _isRefreshingMedicationSchedules = true;
+
+    // Tutup popup lama jika masih terbuka.
+    if (_isMedicationReminderDialogOpen) {
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+
+    unawaited(_refreshMedicationSchedules());
+  }
+
+  Future<void> _refreshMedicationSchedules() async {
+    try {
+      await _loadTodayMedications();
+    } finally {
+      if (mounted) {
+        _isRefreshingMedicationSchedules = false;
+      }
+    }
+  }
+
   Future<void> _loadTodayMedications() async {
     if (mounted) {
       setState(() {
@@ -596,6 +635,20 @@ class _HomeScreenState extends State<HomeScreen> {
       await _medicationService.syncMissedMedicationActivities();
 
       final schedules = await _medicationService.getTodaySchedules();
+
+      debugPrint('===== STATUS JADWAL OBAT HARI INI =====');
+
+      for (final schedule in schedules) {
+        debugPrint(
+          'Obat: ${schedule['medication_name']} | '
+          'ID: ${schedule['id']} | '
+          'Status: ${schedule['activity_status']} | '
+          'is_taken: ${schedule['is_taken']} | '
+          'is_skipped: ${schedule['is_skipped']}',
+        );
+      }
+
+      debugPrint('======================================');
 
       if (!mounted) return;
 
