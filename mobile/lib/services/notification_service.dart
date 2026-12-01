@@ -1,3 +1,4 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/services.dart';
 import 'package:alarm/alarm.dart';
 import 'package:flutter/foundation.dart';
@@ -129,6 +130,30 @@ class NotificationService {
 
   Future<void> syncMedicationReminders() async {
     await initialize();
+
+    final user = Supabase.instance.client.auth.currentUser;
+
+    if (user == null) {
+      debugPrint('Pengguna belum login. Sinkronisasi dibatalkan.');
+      return;
+    }
+
+    final settings = await Supabase.instance.client
+        .from('notification_settings')
+        .select('medication_reminder')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+    final medicationReminderEnabled =
+        settings?['medication_reminder'] as bool? ?? true;
+
+    if (!medicationReminderEnabled) {
+      debugPrint('Pengingat obat dinonaktifkan oleh pengguna.');
+      await disableMedicationReminders();
+      return;
+    }
+
+    // Lanjutkan kode lama mulai dari pemeriksaan izin notifikasi.
 
     // Pastikan aplikasi memiliki izin menampilkan notifikasi.
     final notificationPermission = await requestNotificationPermission();
@@ -375,6 +400,40 @@ class NotificationService {
       'Sinkronisasi notifikasi obat selesai: '
       '${notificationPlans.length} jadwal dibuat.',
     );
+  }
+
+  // =====================================================
+  // MENONAKTIFKAN SELURUH PENGINGAT OBAT
+  // =====================================================
+
+  Future<void> disableMedicationReminders() async {
+    await initialize();
+
+    // Ambil seluruh notifikasi obat yang masih terjadwal.
+    final pendingNotifications = await _notifications
+        .pendingNotificationRequests();
+
+    // Batalkan hanya notifikasi milik pengingat obat.
+    for (final notification in pendingNotifications) {
+      if (notification.payload?.startsWith(_payloadPrefix) == true) {
+        await _notifications.cancel(id: notification.id);
+      }
+    }
+
+    // Ambil ID alarm SAJAGA yang tersimpan di Android.
+    final existingMedicationAlarmIds =
+        await _alarmBridge.invokeListMethod<int>('getMedicationAlarmIds') ??
+        <int>[];
+
+    // Hentikan hanya alarm milik SAJAGA.
+    for (final alarmId in existingMedicationAlarmIds) {
+      await Alarm.stop(alarmId);
+    }
+
+    // Bersihkan pemetaan alarm lama.
+    await _alarmBridge.invokeMethod<bool>('clearMedicationAlarmMappings');
+
+    debugPrint('Seluruh pengingat obat berhasil dinonaktifkan.');
   }
 
   // =====================================================

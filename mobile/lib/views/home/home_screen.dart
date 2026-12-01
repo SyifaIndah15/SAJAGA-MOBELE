@@ -49,6 +49,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final Map<String, DateTime> _mealSnoozedUntil = {};
   final Map<String, int> _mealReminderCounts = {};
   bool _isMealReminderDialogOpen = false;
+  bool _mealReminderEnabled = false;
+  bool _isLoadingMealReminderSetting = true;
   final Map<String, DateTime> _medicationSnoozedUntil = {};
   bool _isMedicationReminderDialogOpen = false;
   bool _isRefreshingMedicationSchedules = false;
@@ -64,6 +66,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _loadUserName();
     _loadTodayMedications();
     _loadMealSchedules();
+    _loadMealReminderSetting();
 
     // Perbarui status waktu secara berkala tanpa mengambil ulang data Supabase.
     _statusRefreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -99,6 +102,46 @@ class _HomeScreenState extends State<HomeScreen> {
     _missedSyncTimer?.cancel();
 
     super.dispose();
+  }
+
+  Future<void> _loadMealReminderSetting() async {
+    final supabase = Supabase.instance.client;
+    final user = supabase.auth.currentUser;
+
+    if (user == null) {
+      if (!mounted) return;
+
+      setState(() {
+        _mealReminderEnabled = false;
+        _isLoadingMealReminderSetting = false;
+      });
+
+      return;
+    }
+
+    try {
+      final result = await supabase
+          .from('notification_settings')
+          .select('meal_reminder')
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+      if (!mounted) return;
+
+      setState(() {
+        _mealReminderEnabled = result?['meal_reminder'] as bool? ?? true;
+        _isLoadingMealReminderSetting = false;
+      });
+    } catch (e) {
+      debugPrint('Gagal memuat pengaturan pengingat makan: $e');
+
+      if (!mounted) return;
+
+      setState(() {
+        _mealReminderEnabled = false;
+        _isLoadingMealReminderSetting = false;
+      });
+    }
   }
 
   Future<void> _loadMealSchedules() async {
@@ -208,6 +251,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showMealReminderIfDue() {
     if (!mounted ||
+        _isLoadingMealReminderSetting ||
+        !_mealReminderEnabled ||
         _isMealReminderDialogOpen ||
         _isMedicationReminderDialogOpen) {
       return;

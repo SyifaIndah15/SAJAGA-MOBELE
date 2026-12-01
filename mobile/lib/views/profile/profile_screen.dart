@@ -9,6 +9,7 @@ import '../widgets/history_item_card.dart';
 import '../history/medication_history_screen.dart';
 import '../history/meal_history_screen.dart';
 import '../../routes/app_routes.dart';
+import '../../services/notification_service.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -32,6 +33,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _makanReminder = true;
   bool _suaraGetar = true;
 
+  bool _isLoadingSettings = true;
+  final Set<String> _savingSettings = {};
+
   int _selectedHistoryTab = 0;
   bool _isLoadingHistory = true;
 
@@ -43,6 +47,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     super.initState();
     _loadProfile();
     _loadPreviewHistory();
+    _loadNotificationSettings();
   }
 
   // Mengambil nama pengguna dari tabel users.
@@ -91,6 +96,160 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
 
       debugPrint('Gagal memuat profil: $e');
+    }
+  }
+
+  // Mengambil pengaturan notifikasi dari Supabase.
+  Future<void> _loadNotificationSettings() async {
+    final supabase = Supabase.instance.client;
+    final user = supabase.auth.currentUser;
+
+    if (user == null) {
+      if (!mounted) return;
+      setState(() => _isLoadingSettings = false);
+      return;
+    }
+
+    try {
+      final result = await supabase
+          .from('notification_settings')
+          .select()
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+      if (result == null) {
+        // Membuat pengaturan awal jika belum tersedia.
+        final newSettings = await supabase
+            .from('notification_settings')
+            .insert({
+              'user_id': user.id,
+              'medication_reminder': true,
+              'meal_reminder': true,
+              'sound_vibration': true,
+            })
+            .select()
+            .single();
+
+        if (!mounted) return;
+
+        setState(() {
+          _obatReminder = newSettings['medication_reminder'] as bool;
+          _makanReminder = newSettings['meal_reminder'] as bool;
+          _suaraGetar = newSettings['sound_vibration'] as bool;
+          _isLoadingSettings = false;
+        });
+      } else {
+        if (!mounted) return;
+
+        setState(() {
+          _obatReminder = result['medication_reminder'] as bool;
+          _makanReminder = result['meal_reminder'] as bool;
+          _suaraGetar = result['sound_vibration'] as bool;
+          _isLoadingSettings = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Gagal memuat pengaturan notifikasi: $e');
+
+      if (!mounted) return;
+
+      setState(() => _isLoadingSettings = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Pengaturan notifikasi gagal dimuat.')),
+      );
+    }
+  }
+
+  // Menyimpan perubahan pengaturan notifikasi ke Supabase.
+  Future<void> _updateNotificationSetting({
+    required String column,
+    required bool value,
+  }) async {
+    if (_isLoadingSettings || _savingSettings.contains(column)) {
+      return;
+    }
+
+    final supabase = Supabase.instance.client;
+    final user = supabase.auth.currentUser;
+
+    if (user == null) return;
+
+    bool previousValue;
+
+    switch (column) {
+      case 'medication_reminder':
+        previousValue = _obatReminder;
+        break;
+      case 'meal_reminder':
+        previousValue = _makanReminder;
+        break;
+      case 'sound_vibration':
+        previousValue = _suaraGetar;
+        break;
+      default:
+        return;
+    }
+
+    setState(() {
+      _savingSettings.add(column);
+
+      if (column == 'medication_reminder') {
+        _obatReminder = value;
+      } else if (column == 'meal_reminder') {
+        _makanReminder = value;
+      } else if (column == 'sound_vibration') {
+        _suaraGetar = value;
+      }
+    });
+
+    try {
+      await supabase
+          .from('notification_settings')
+          .update({
+            column: value,
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('user_id', user.id);
+
+      if (column == 'medication_reminder') {
+        if (value) {
+          await NotificationService.instance.syncMedicationReminders();
+        } else {
+          await NotificationService.instance.disableMedicationReminders();
+        }
+      }
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Pengaturan berhasil diperbarui.'),
+          duration: Duration(seconds: 1),
+        ),
+      );
+    } catch (e) {
+      debugPrint('Gagal menyimpan pengaturan: $e');
+
+      if (!mounted) return;
+
+      setState(() {
+        if (column == 'medication_reminder') {
+          _obatReminder = previousValue;
+        } else if (column == 'meal_reminder') {
+          _makanReminder = previousValue;
+        } else if (column == 'sound_vibration') {
+          _suaraGetar = previousValue;
+        }
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Gagal menyimpan pengaturan.')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _savingSettings.remove(column));
+      }
     }
   }
 
@@ -253,7 +412,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
             subtitle: 'Alarm tepat waktu sebelum & sesudah makan',
             value: _obatReminder,
             onChanged: (val) {
-              setState(() => _obatReminder = val);
+              _updateNotificationSetting(
+                column: 'medication_reminder',
+                value: val,
+              );
             },
           ),
           const SizedBox(height: 8),
@@ -262,7 +424,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             subtitle: 'Pemberitahuan pola makan ramah lambung',
             value: _makanReminder,
             onChanged: (val) {
-              setState(() => _makanReminder = val);
+              _updateNotificationSetting(column: 'meal_reminder', value: val);
             },
           ),
           const SizedBox(height: 8),
@@ -271,7 +433,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             subtitle: 'Memastikan alarm terdengar jelas di saku',
             value: _suaraGetar,
             onChanged: (val) {
-              setState(() => _suaraGetar = val);
+              _updateNotificationSetting(column: 'sound_vibration', value: val);
             },
           ),
         ],
