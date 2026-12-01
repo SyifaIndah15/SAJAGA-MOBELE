@@ -1,3 +1,4 @@
+import 'package:alarm/alarm.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -299,6 +300,13 @@ class NotificationService {
       }
     }
 
+    // Hentikan seluruh alarm lama sebelum membuat jadwal baru.
+    final existingAlarms = await Alarm.getAlarms();
+
+    for (final alarm in existingAlarms) {
+      await Alarm.stop(alarm.id);
+    }
+
     // Buat ulang seluruh jadwal notifikasi obat.
     for (final plan in notificationPlans) {
       await _notifications.zonedSchedule(
@@ -320,6 +328,24 @@ class NotificationService {
         ),
         androidScheduleMode: scheduleMode,
         payload: plan.payload,
+      );
+
+      // Jadwalkan alarm suara selama 60 detik.
+      await Alarm.set(
+        alarmSettings: AlarmSettings(
+          id: plan.id,
+          dateTime: plan.scheduledDate.toLocal(),
+          assetAudioPath: 'assets/sounds/sajaga_alarm.wav',
+          loopAudio: false,
+          vibrate: true,
+          volume: 1.0,
+          androidFullScreenIntent: false,
+          notificationSettings: const NotificationSettings(
+            title: 'Waktunya Minum Obat!',
+            body: 'Jangan lupa minum obat sesuai jadwal.',
+            stopButton: 'STOP',
+          ),
+        ),
       );
     }
 
@@ -348,6 +374,27 @@ class NotificationService {
     }
 
     return hash;
+  }
+
+  // =====================================================
+  // MENGHENTIKAN ALARM OBAT
+  // =====================================================
+
+  Future<void> stopMedicationAlarm(String scheduleId) async {
+    final now = DateTime.now();
+
+    final dateKey =
+        '${now.year}-'
+        '${now.month.toString().padLeft(2, '0')}-'
+        '${now.day.toString().padLeft(2, '0')}';
+
+    final payload = '$_payloadPrefix$scheduleId|$dateKey';
+
+    final alarmId = _generateNotificationId(payload);
+
+    await Alarm.stop(alarmId);
+
+    debugPrint('Alarm obat berhasil dihentikan: $scheduleId');
   }
 
   // =====================================================

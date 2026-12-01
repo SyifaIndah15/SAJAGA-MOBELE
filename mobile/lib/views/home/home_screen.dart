@@ -635,6 +635,9 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       await _medicationService.markMedicationAsTaken(scheduleId: scheduleId);
 
+      // Hentikan alarm yang sedang berbunyi.
+      await NotificationService.instance.stopMedicationAlarm(scheduleId);
+
       await NotificationService.instance.syncMedicationReminders();
 
       if (!mounted) return false;
@@ -712,6 +715,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       await _medicationService.markMedicationAsSkipped(scheduleId: scheduleId);
+
+      // Hentikan alarm yang sedang berbunyi.
+      await NotificationService.instance.stopMedicationAlarm(scheduleId);
 
       await NotificationService.instance.syncMedicationReminders();
 
