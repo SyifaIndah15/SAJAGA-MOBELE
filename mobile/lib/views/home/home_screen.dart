@@ -51,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isMealReminderDialogOpen = false;
   bool _mealReminderEnabled = false;
   bool _isLoadingMealReminderSetting = true;
+  bool _soundVibrationEnabled = true;
   final Map<String, DateTime> _medicationSnoozedUntil = {};
   bool _isMedicationReminderDialogOpen = false;
   bool _isRefreshingMedicationSchedules = false;
@@ -122,7 +123,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final result = await supabase
           .from('notification_settings')
-          .select('meal_reminder')
+          .select('meal_reminder, sound_vibration')
           .eq('user_id', user.id)
           .maybeSingle();
 
@@ -130,6 +131,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(() {
         _mealReminderEnabled = result?['meal_reminder'] as bool? ?? true;
+
+        _soundVibrationEnabled = result?['sound_vibration'] as bool? ?? true;
+
         _isLoadingMealReminderSetting = false;
       });
     } catch (e) {
@@ -272,6 +276,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _isMealReminderDialogOpen = true;
 
+    // Memberikan getaran dan suara jika pengaturan diaktifkan.
+    if (_soundVibrationEnabled) {
+      HapticFeedback.vibrate();
+      SystemSound.play(SystemSoundType.alert);
+    }
+
     showGeneralDialog(
       context: context,
       barrierDismissible: false,
@@ -381,9 +391,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _isMedicationReminderDialogOpen = true;
 
-    // Memberikan getaran dan suara saat pengingat obat muncul.
-    HapticFeedback.vibrate();
-    SystemSound.play(SystemSoundType.alert);
+    // Memberikan getaran dan suara jika pengaturan diaktifkan.
+    if (_soundVibrationEnabled) {
+      HapticFeedback.vibrate();
+      SystemSound.play(SystemSoundType.alert);
+    }
 
     showGeneralDialog(
       context: context,
@@ -1100,10 +1112,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final scheduleId = schedule['id']?.toString() ?? '';
 
-    if ((_mealReminderCounts[scheduleId] ?? 0) == 0) {
-      _mealReminderCounts[scheduleId] = 1;
-    }
-
     final type = (schedule['meal_type'] ?? '').toString().toLowerCase();
 
     final mealLabel = switch (type) {
@@ -1227,8 +1235,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     _buildGreeting(),
                     const SizedBox(height: 14),
-                    _buildMealReminderBanner(),
-                    const SizedBox(height: 3),
                     Row(
                       children: [
                         Expanded(

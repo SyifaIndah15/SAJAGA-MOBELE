@@ -220,6 +220,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
       }
 
+      if (column == 'sound_vibration') {
+        await NotificationService.instance.syncMedicationReminders();
+      }
+
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(

@@ -23,8 +23,14 @@ class NotificationService {
 
   final MedicationService _medicationService = MedicationService();
 
-  static const String channelId = 'medication_reminders';
-  static const String channelName = 'Pengingat Obat';
+  static const String channelIdWithSound = 'medication_reminders_with_sound';
+
+  static const String channelIdSilent = 'medication_reminders_silent';
+
+  static const String channelNameWithSound = 'Pengingat Obat (Suara & Getar)';
+
+  static const String channelNameSilent = 'Pengingat Obat (Tanpa Suara)';
+
   static const String channelDescription =
       'Notifikasi pengingat jadwal minum obat';
 
@@ -34,10 +40,6 @@ class NotificationService {
 
   bool _isInitialized = false;
   bool _isTimezoneInitialized = false;
-
-  // =====================================================
-  // INISIALISASI NOTIFIKASI
-  // =====================================================
 
   Future<void> initialize() async {
     if (_isInitialized) return;
@@ -55,13 +57,22 @@ class NotificationService {
       throw Exception('Gagal menginisialisasi layanan notifikasi.');
     }
 
-    const AndroidNotificationChannel channel = AndroidNotificationChannel(
-      channelId,
-      channelName,
+    const AndroidNotificationChannel soundChannel = AndroidNotificationChannel(
+      channelIdWithSound,
+      channelNameWithSound,
       description: channelDescription,
       importance: Importance.max,
       playSound: true,
       enableVibration: true,
+    );
+
+    const AndroidNotificationChannel silentChannel = AndroidNotificationChannel(
+      channelIdSilent,
+      channelNameSilent,
+      description: channelDescription,
+      importance: Importance.max,
+      playSound: false,
+      enableVibration: false,
     );
 
     final androidImplementation = _notifications
@@ -69,15 +80,43 @@ class NotificationService {
           AndroidFlutterLocalNotificationsPlugin
         >();
 
-    await androidImplementation?.createNotificationChannel(channel);
-
-    _isInitialized = true;
+    await androidImplementation?.createNotificationChannel(soundChannel);
+    await androidImplementation?.createNotificationChannel(silentChannel);
 
     await _initializeTimezone();
+
+    _isInitialized = true;
 
     debugPrint('NotificationService berhasil diinisialisasi.');
   }
 
+  // =====================================================
+  // INISIALISASI NOTIFIKASI
+  // =====================================================
+  NotificationDetails _buildNotificationDetails({
+    required bool soundVibrationEnabled,
+  }) {
+    final selectedChannelId = soundVibrationEnabled
+        ? channelIdWithSound
+        : channelIdSilent;
+
+    final selectedChannelName = soundVibrationEnabled
+        ? channelNameWithSound
+        : channelNameSilent;
+
+    return NotificationDetails(
+      android: AndroidNotificationDetails(
+        selectedChannelId,
+        selectedChannelName,
+        channelDescription: channelDescription,
+        importance: Importance.max,
+        priority: Priority.high,
+        playSound: soundVibrationEnabled,
+        enableVibration: soundVibrationEnabled,
+        icon: '@mipmap/ic_launcher',
+      ),
+    );
+  }
   // =====================================================
   // INISIALISASI TIMEZONE
   // =====================================================
@@ -140,12 +179,14 @@ class NotificationService {
 
     final settings = await Supabase.instance.client
         .from('notification_settings')
-        .select('medication_reminder')
+        .select('medication_reminder, sound_vibration')
         .eq('user_id', user.id)
         .maybeSingle();
 
     final medicationReminderEnabled =
         settings?['medication_reminder'] as bool? ?? true;
+
+    final soundVibrationEnabled = settings?['sound_vibration'] as bool? ?? true;
 
     if (!medicationReminderEnabled) {
       debugPrint('Pengingat obat dinonaktifkan oleh pengguna.');
@@ -351,17 +392,8 @@ class NotificationService {
         title: plan.title,
         body: plan.body,
         scheduledDate: plan.scheduledDate,
-        notificationDetails: const NotificationDetails(
-          android: AndroidNotificationDetails(
-            channelId,
-            channelName,
-            channelDescription: channelDescription,
-            importance: Importance.max,
-            priority: Priority.high,
-            playSound: true,
-            enableVibration: true,
-            icon: '@mipmap/ic_launcher',
-          ),
+        notificationDetails: _buildNotificationDetails(
+          soundVibrationEnabled: soundVibrationEnabled,
         ),
         androidScheduleMode: scheduleMode,
         payload: plan.payload,
@@ -380,12 +412,18 @@ class NotificationService {
         alarmSettings: AlarmSettings(
           id: plan.id,
           dateTime: plan.scheduledDate.toLocal(),
-          assetAudioPath: 'assets/sounds/sajaga_alarm.wav',
+
+          assetAudioPath: soundVibrationEnabled
+              ? 'assets/sounds/sajaga_alarm.wav'
+              : null,
+
           loopAudio: true,
-          vibrate: true,
+          vibrate: soundVibrationEnabled,
           androidFullScreenIntent: true,
 
-          volumeSettings: VolumeSettings.fixed(volume: 1.0),
+          volumeSettings: VolumeSettings.fixed(
+            volume: soundVibrationEnabled ? 1.0 : 0.0,
+          ),
 
           notificationSettings: NotificationSettings(
             title: plan.title,
@@ -507,22 +545,26 @@ class NotificationService {
     final scheduledDate = tz.TZDateTime.now(tz.local)
         .add(const Duration(seconds: 10));
 
+    // Ambil pengaturan suara dan getar dari Supabase.
+    final user = Supabase.instance.client.auth.currentUser;
+
+    final settings = user == null
+        ? null
+        : await Supabase.instance.client
+              .from('notification_settings')
+              .select('sound_vibration')
+              .eq('user_id', user.id)
+              .maybeSingle();
+
+    final soundVibrationEnabled = settings?['sound_vibration'] as bool? ?? true;
+
     await _notifications.zonedSchedule(
       id: _testNotificationId,
       title: 'Tes Alarm SAJAGA',
       body: 'Notifikasi terjadwal berhasil dijalankan!',
       scheduledDate: scheduledDate,
-      notificationDetails: const NotificationDetails(
-        android: AndroidNotificationDetails(
-          channelId,
-          channelName,
-          channelDescription: channelDescription,
-          importance: Importance.max,
-          priority: Priority.high,
-          playSound: true,
-          enableVibration: true,
-          icon: '@mipmap/ic_launcher',
-        ),
+      notificationDetails: _buildNotificationDetails(
+        soundVibrationEnabled: soundVibrationEnabled,
       ),
       androidScheduleMode: scheduleMode,
       payload: 'sajaga_test_notification',
