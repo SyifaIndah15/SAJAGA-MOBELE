@@ -1,122 +1,205 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
-void main() {
+import 'package:alarm/alarm.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'config/supabase_config.dart';
+import 'routes/app_routes.dart';
+import 'services/medication_service.dart';
+import 'services/notification_service.dart';
+import 'services/medication_refresh_notifier.dart';
+
+final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  await Alarm.init();
+
+  await Supabase.initialize(
+    url: SupabaseConfig.supabaseUrl,
+    publishableKey: SupabaseConfig.supabasePublishableKey,
+  );
+
   runApp(const MyApp());
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends StatefulWidget {
   const MyApp({super.key});
 
-  // This widget is the root of your application.
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
-    );
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  StreamSubscription<AuthState>? _authSubscription;
+
+  static const MethodChannel _alarmBridge = MethodChannel(
+    'com.example.mobile/alarm_bridge',
+  );
+
+  bool _isProcessingAlarmAction = false;
+  bool _isSyncingReminders = false;
+
+  Future<void> _syncMedicationReminders() async {
+    if (_isSyncingReminders) return;
+
+    _isSyncingReminders = true;
+
+    try {
+      await NotificationService.instance.syncMedicationReminders();
+      debugPrint('Sinkronisasi notifikasi obat berhasil.');
+    } catch (error, stackTrace) {
+      debugPrint('Gagal sinkronisasi notifikasi: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    } finally {
+      _isSyncingReminders = false;
+    }
   }
-}
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
+  Future<bool> _processPendingAlarmAction() async {
+    if (_isProcessingAlarmAction) return false;
 
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
+    if (Supabase.instance.client.auth.currentSession == null) {
+      return false;
+    }
 
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
+    _isProcessingAlarmAction = true;
+    MedicationRefreshNotifier.alarmActionProcessing.value = true;
 
-  final String title;
+    try {
+      final pendingAction = await _alarmBridge.invokeMapMethod<String, dynamic>(
+        'getPendingAlarmAction',
+      );
+
+      if (pendingAction == null) return false;
+
+      final action = pendingAction['action'] as String?;
+      final scheduleId = pendingAction['scheduleId'] as String?;
+      final alarmId = pendingAction['alarmId'] as int?;
+
+      if (action == null || scheduleId == null || scheduleId.isEmpty) {
+        debugPrint('Data tindakan alarm tidak lengkap.');
+        return false;
+      }
+
+      final medicationService = MedicationService();
+
+      if (action == 'taken') {
+        await medicationService.markMedicationAsTaken(scheduleId: scheduleId);
+      } else if (action == 'skipped') {
+        await medicationService.markMedicationAsSkipped(scheduleId: scheduleId);
+      } else {
+        debugPrint('Jenis tindakan alarm tidak dikenal: $action');
+        return false;
+      }
+
+      if (alarmId != null && alarmId != -1) {
+        await Alarm.stop(alarmId);
+
+        await _alarmBridge.invokeMethod<bool>('removeMedicationAlarmMapping', {
+          'alarmId': alarmId,
+        });
+      }
+
+      await _alarmBridge.invokeMethod<bool>('clearPendingAlarmAction');
+
+      MedicationRefreshNotifier.notifyChanged();
+
+      debugPrint('Tindakan alarm berhasil diproses: $action');
+
+      return true;
+    } catch (error, stackTrace) {
+      debugPrint('Gagal memproses tindakan alarm: $error');
+      debugPrintStack(stackTrace: stackTrace);
+
+      return false;
+    } finally {
+      _isProcessingAlarmAction = false;
+      MedicationRefreshNotifier.alarmActionProcessing.value = false;
+    }
+  }
+
+  Future<void> _handleAuthenticatedSession() async {
+    if (Supabase.instance.client.auth.currentSession == null) return;
+
+    await _processPendingAlarmAction();
+    await _syncMedicationReminders();
+  }
+
+  Future<void> _checkPendingActionOnResume() async {
+    if (Supabase.instance.client.auth.currentSession == null) return;
+
+    final actionProcessed = await _processPendingAlarmAction();
+
+    if (actionProcessed) {
+      await _syncMedicationReminders();
+    }
+  }
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
+  void initState() {
+    super.initState();
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+    WidgetsBinding.instance.addObserver(this);
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((
+      data,
+    ) async {
+      if (data.event == AuthChangeEvent.passwordRecovery) {
+        navigatorKey.currentState?.pushNamedAndRemoveUntil(
+          AppRoutes.resetPassword,
+          (route) => false,
+        );
+        return;
+      }
+
+      if (kIsWeb || data.session == null) return;
+
+      if (data.event == AuthChangeEvent.initialSession) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) return;
+
+          await _handleAuthenticatedSession();
+
+          if (mounted && Supabase.instance.client.auth.currentSession != null) {
+            navigatorKey.currentState?.pushNamedAndRemoveUntil(
+              AppRoutes.home,
+              (route) => false,
+            );
+          }
+        });
+      } else if (data.event == AuthChangeEvent.signedIn) {
+        await _handleAuthenticatedSession();
+      }
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !kIsWeb) {
+      _checkPendingActionOnResume();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _authSubscription?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
-    return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ),
+    return MaterialApp(
+      navigatorKey: navigatorKey,
+      title: 'SAJAGA',
+      debugShowCheckedModeBanner: false,
+      initialRoute: AppRoutes.login,
+      routes: AppRoutes.routes,
     );
   }
 }
