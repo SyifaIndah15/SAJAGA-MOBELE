@@ -3,7 +3,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../config/app_constant.dart';
 import '../widgets/profile_section.dart';
-import '../widgets/profile_menu_tile.dart';
 import '../widgets/reminder_tile.dart';
 import '../widgets/history_item_card.dart';
 import '../history/medication_history_screen.dart';
@@ -281,8 +280,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 14),
               _buildHistorySection(),
               const SizedBox(height: 14),
-              _buildHelpSection(),
-              const SizedBox(height: 16),
               _buildLogoutButton(),
               const SizedBox(height: 18),
               _buildFooter(),
@@ -721,28 +718,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
       );
     }).toList();
-  }
-
-  // Bantuan dan dukungan.
-  Widget _buildHelpSection() {
-    return ProfileSection(
-      title: 'Bantuan & Dukungan',
-      child: Column(
-        children: [
-          ProfileMenuTile(
-            icon: Icons.help_outline,
-            title: 'Pusat Bantuan & FAQ',
-            subtitle: 'Panduan penggunaan & pertanyaan',
-          ),
-          const SizedBox(height: 8),
-          ProfileMenuTile(
-            icon: Icons.phone_outlined,
-            title: 'Hubungi Layanan Pengguna',
-            subtitle: 'Kontak bantuan & tanggapan respon',
-          ),
-        ],
-      ),
-    );
   }
 
   // Tombol logout.
